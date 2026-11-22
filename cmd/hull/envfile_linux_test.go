@@ -94,7 +94,7 @@ func TestReadEnvFileRefusals(t *testing.T) {
 	}
 }
 
-// Files are read in order and --env comes last, and the last value given
+// Files are read in order, then --env, then --env-fd, and the last value given
 // for a variable wins, where the first one was.
 func TestRunEnv(t *testing.T) {
 	lookup := func(k string) (string, bool) {
@@ -105,7 +105,7 @@ func TestRunEnv(t *testing.T) {
 	}
 	first := writeEnvFile(t, "A=file1\nB=file1\nTOKEN\n")
 	second := writeEnvFile(t, "B=file2\nC=file2\n")
-	got, err := runEnv([]string{first, second}, []string{"C=flag", "D=flag", "D=flag2"}, lookup)
+	got, err := runEnv([]string{first, second}, []string{"C=flag", "D=flag", "D=flag2"}, nil, lookup)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +113,14 @@ func TestRunEnv(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %q, want %q", got, want)
 	}
-	_, err = runEnv(nil, []string{"=x"}, lookup)
+	got, err = runEnv(nil, []string{"C=flag", "K=flag"}, []string{"K=fd\nline2"}, lookup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"C=flag", "K=fd\nline2"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("--env-fd after --env: got %q, want %q", got, want)
+	}
+	_, err = runEnv(nil, []string{"=x"}, nil, lookup)
 	if err == nil || !strings.Contains(err.Error(), "invalid --env") {
 		t.Errorf("an invalid --env: error = %v, want it refused", err)
 	}

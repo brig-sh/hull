@@ -79,6 +79,7 @@ func runCommand() *cli.Command {
 				Usage: "share a directory the caller already holds open: FD:/guest/path[:ro|rw] (repeatable). " +
 					"The descriptor must be inherited across the exec, so clear FD_CLOEXEC on it first",
 			},
+			envFdFlag(),
 			&cli.StringFlag{
 				Name:  "hypervisor",
 				Value: "",
@@ -181,6 +182,11 @@ func runInstance(ctx context.Context, cmd *cli.Command) error {
 	if err != nil {
 		return err
 	}
+	fdEnv, err := resolveEnvFds(cmd.StringSlice("env-fd"))
+	if err != nil {
+		return err
+	}
+	envOverrides = append(envOverrides, fdEnv...)
 	addHosts := cmd.StringSlice("add-host")
 	gatewaySock := cmd.String("gateway-sock")
 	gatewayIP := cmd.String("gateway-cidr")
@@ -659,6 +665,11 @@ func runInstance(ctx context.Context, cmd *cli.Command) error {
 	}
 	if containerBoot && vmmType != hypervisors.VzVmm && vmmType != hypervisors.HviVmm {
 		return fmt.Errorf("generic virtiofs container boot requires the vz or hvi backend (got %q)", vmmName)
+	}
+	if containerBoot {
+		if err := checkLineEnv(ociSpec.Process.Env); err != nil {
+			return err
+		}
 	}
 	if bootKernel != "" {
 		abs, absErr := filepath.Abs(bootKernel)
