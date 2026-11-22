@@ -51,6 +51,7 @@ func execCommand() *cli.Command {
 				Aliases: []string{"e"},
 				Usage:   "set an environment variable in the guest: KEY=VALUE, or a bare KEY to inherit it from the host environment and keep the value out of argv (repeatable)",
 			},
+			envFdFlag(),
 		},
 		Action: func(ctx context.Context, cmd *cli.Command) error {
 			return execInstance(ctx, cmd)
@@ -82,13 +83,19 @@ type execOptions struct {
 	sizeFdIsTerminal bool
 }
 
-// newExecOptions resolves --env, and with -t sizes the guest's terminal from
+// newExecOptions resolves --env and reads --env-fd, which leaves the caller's
+// descriptors close-on-exec, and with -t sizes the guest's terminal from
 // the first of stdout, stdin and stderr that is a terminal.
 func newExecOptions(cmd *cli.Command, stdout, stdin, stderr int) (execOptions, error) {
 	env, err := resolveEnvEntries(cmd.StringSlice("env"), os.LookupEnv)
 	if err != nil {
 		return execOptions{}, err
 	}
+	fdEnv, err := resolveEnvFds(cmd.StringSlice("env-fd"))
+	if err != nil {
+		return execOptions{}, err
+	}
+	env = append(env, fdEnv...)
 	o := execOptions{env: env, tty: cmd.Bool("tty"), rows: fallbackRows, cols: fallbackCols, sizeFd: -1}
 	if o.tty {
 		o.rows, o.cols, o.sizeFd, o.sizeFdIsTerminal = windowSize(stdout, stdin, stderr)

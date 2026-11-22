@@ -307,6 +307,13 @@ Two details that decide whether a value is forwarded at all:
 agent socket instead of writing it to any file. It also applies the host `TERM`
 as a default, which an explicit `--env TERM` beats.
 
+`--env-fd` takes the values from a descriptor the caller holds open instead of
+from hull's environment, so a value for a name hull or the dynamic loader reads
+for itself never configures the host. The values land in the same two files.
+`/urunc-env` is read line by line in the guest, so the container boot refuses a
+value with a newline in it rather than split it; `urunit.conf` and `hull exec`
+carry such a value whole.
+
 The instance log is `<instance>/log` at mode 0600, created only for a detached
 run. It is the guest console, so it carries whatever the workload prints, which
 for an agent-style workload can include tokens it was given and contents of

@@ -61,7 +61,7 @@ The image reference is the first positional argument. Everything after it
 replaces the image's `Cmd`, the way `docker run` does. The image entrypoint is
 kept when that entrypoint is `urunit`.
 
-Twenty-three flags:
+Twenty-four flags:
 
 | Flag | Default | What it does |
 |---|---|---|
@@ -79,6 +79,7 @@ Twenty-three flags:
 | `--annotation <k=v>` | | set an OCI runtime annotation. Repeatable |
 | `--no-boot-assets` | off | do not fall back to the published boot assets when the image carries no kernel |
 | `--env`, `-e <spec>` | | `KEY=VALUE`, or a bare `KEY` to inherit it from the host without putting the value in argv. Repeatable |
+| `--env-fd <fd>` | | read NUL-separated `KEY=VALUE` records from a descriptor of 3 or above, to EOF and at most 1 MiB. Clear `FD_CLOEXEC` first and close the write end. The values never pass through hull's own environment or argv. On macOS, a plain image on `vz` or `hvi` refuses a value with a newline. Repeatable; on Linux too |
 | `--add-host <host:ip>` | | add an entry to the guest's `/etc/hosts`. Repeatable |
 | `--stop-grace <secs>` | 10 | seconds `vz-runner` waits for the guest to answer a stop request before forcing. **No effect on `qemu`** |
 | `--wait-ip` | off | with `--detach` and NAT networking, wait for the DHCP lease and record the IP before returning |
@@ -127,6 +128,7 @@ hull exec [options] <id> <cmd> [args...]
 | `--cwd <dir>` | working directory in the guest |
 | `--user`, `-u <user>` | guest user |
 | `--env`, `-e <spec>` | `KEY=VALUE` or a bare `KEY`. Repeatable |
+| `--env-fd <fd>` | NUL-separated `KEY=VALUE` records from a descriptor, as `run --env-fd` reads them. A value may hold a newline. Repeatable |
 
 `exec --env` resolves the same way `run --env` does, but sends the list over
 the agent socket rather than writing it to a file. The host `TERM` is applied

@@ -82,6 +82,7 @@ func runCommand() *cli.Command {
 				Name:  "env-file",
 				Usage: "read environment variables from a file of KEY=VALUE lines, or bare KEYs to inherit; --env wins over it (repeatable)",
 			},
+			envFdFlag(),
 			&cli.StringFlag{
 				Name:  "gateway-sock",
 				Usage: "join the user-mode network gateway at this control socket, as on macOS (hvi only)",
@@ -144,7 +145,11 @@ func runInstance(ctx context.Context, cmd *cli.Command) error {
 			return err
 		}
 	}
-	env, err := runEnv(cmd.StringSlice("env-file"), cmd.StringSlice("env"), os.LookupEnv)
+	fdEnv, err := resolveEnvFds(cmd.StringSlice("env-fd"))
+	if err != nil {
+		return err
+	}
+	env, err := runEnv(cmd.StringSlice("env-file"), cmd.StringSlice("env"), fdEnv, os.LookupEnv)
 	if err != nil {
 		return err
 	}

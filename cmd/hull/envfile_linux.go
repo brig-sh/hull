@@ -27,13 +27,14 @@ import (
 )
 
 // runEnv returns the environment a run adds to the image's: the variables
-// of the --env-file files, in order, then the --env entries, with the last
-// value given for a variable winning, as docker run has it.
+// of the --env-file files, in order, then the --env entries, then the
+// --env-fd records, with the last value given for a variable winning, as
+// docker run has it.
 //
 // The duplicates are dropped here because oci.WithEnv appends every entry
 // for a variable the image does not set, so a variable set in a file and
 // again with --env would reach the guest twice.
-func runEnv(files, entries []string, lookup func(string) (string, bool)) ([]string, error) {
+func runEnv(files, entries, fdEnv []string, lookup func(string) (string, bool)) ([]string, error) {
 	var env []string
 	for _, path := range files {
 		vars, err := readEnvFile(path, lookup)
@@ -46,7 +47,8 @@ func runEnv(files, entries []string, lookup func(string) (string, bool)) ([]stri
 	if err != nil {
 		return nil, err
 	}
-	return lastEnvWins(append(env, vars...)), nil
+	env = append(env, vars...)
+	return lastEnvWins(append(env, fdEnv...)), nil
 }
 
 // readEnvFile reads an --env-file with docker run's rules. A line that is
