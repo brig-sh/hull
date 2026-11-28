@@ -5,6 +5,7 @@ go 1.26.11
 godebug multipathtcp=0
 
 require (
+	github.com/Microsoft/hcsshim v0.15.0
 	github.com/NOFireAI/urunit/go v0.0.0-20261218080529-0daa33b9a49c
 	github.com/brig-sh/hull/pkg/telemetry v0.0.0-00010101000000-000000000000
 	github.com/cavaliergopher/cpio v1.0.1
@@ -36,7 +37,6 @@ require (
 
 require (
 	github.com/Microsoft/go-winio v0.6.4 // indirect
-	github.com/Microsoft/hcsshim v0.15.0 // indirect
 	github.com/apparentlymart/go-cidr v1.1.1 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/containerd/cgroups/v3 v3.1.3 // indirect
