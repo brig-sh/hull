@@ -61,7 +61,7 @@ The image reference is the first positional argument. Everything after it
 replaces the image's `Cmd`, the way `docker run` does. The image entrypoint is
 kept when that entrypoint is `urunit`.
 
-Twenty-four flags:
+Twenty-five flags:
 
 | Flag | Default | What it does |
 |---|---|---|
@@ -71,6 +71,7 @@ Twenty-four flags:
 | `--mem <MB>` | 512 | memory in MB |
 | `--cpus <n>` | 1 | number of vCPUs |
 | `--name <name>` | auto-generated | instance name |
+| `--hostname <name>` | the image's on macOS, the container ID's first 12 characters on Linux | the guest's host name: one DNS label, at most 63 bytes. On macOS it reaches the guest's urunit in `/urunc-hostname`, and the host name field of the kernel's `ip=` on the boots whose command line hull builds; on Linux it is the spec's host name, which urunc hands the guest. A unikernel guest does not take it |
 | `--shared-dir <spec>` | | share a host directory: `/host/path:/guest/path[:ro\|rw]`. Repeatable, one share per guest path, and none at `/` |
 | `--shared-dir-fd <spec>` | | share a directory the caller already holds open: `FD:/guest/path[:ro\|rw]`. Clear `FD_CLOEXEC` first. Repeatable |
 | `--hypervisor <name>` | from image annotation, else `qemu` | `vz`, `hvi`, `qemu`, or `qemu-hvf` |
@@ -277,6 +278,9 @@ It does not need to parse `--help` or match error text.
       "egressDefault": true,
       "divert": true,
       "divertLinkLocal": true
+    },
+    "run": {
+      "hostname": true
     }
   }
 }
@@ -288,6 +292,7 @@ It does not need to parse `--help` or match error text.
 | `gateway.egressDefault` | `hull network-gateway` takes `--egress-default` |
 | `gateway.divert` | `hull network-gateway` takes `--divert` |
 | `gateway.divertLinkLocal` | `--divert` takes an address in `169.254.0.0/16` |
+| `run.hostname` | `hull run` takes `--hostname` |
 
 A value says what is built into this binary on this platform. It does not
 say what the host allows at the moment. hull reads each value from the code

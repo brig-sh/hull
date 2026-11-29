@@ -138,3 +138,30 @@ func TestCapabilitiesLeaveOutAMissingGateway(t *testing.T) {
 		t.Fatalf("capabilities of a tree with no gateway = %s, want {}", blob)
 	}
 }
+
+// capabilities.run.hostname is read from the run command this build
+// registers, so a caller can tell a hull that takes --hostname without
+// starting a run.
+func TestCapabilitiesReportRunHostname(t *testing.T) {
+	report := func(run *cli.Command) map[string]bool {
+		t.Helper()
+		blob, err := json.Marshal(capabilitiesOf(&cli.Command{Name: "hull", Commands: []*cli.Command{run}}))
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		var got struct {
+			Run map[string]bool `json:"run"`
+		}
+		if err := json.Unmarshal(blob, &got); err != nil {
+			t.Fatalf("unmarshal %s: %v", blob, err)
+		}
+		return got.Run
+	}
+	if got := report(runCommand()); !got["hostname"] {
+		t.Errorf("capabilities.run = %v, want hostname true for this build's run", got)
+	}
+	old := &cli.Command{Name: "run", Flags: []cli.Flag{nameFlag()}}
+	if got := report(old); got == nil || got["hostname"] {
+		t.Errorf("capabilities.run of a run without --hostname = %v, want hostname false", got)
+	}
+}

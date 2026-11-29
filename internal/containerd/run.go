@@ -192,6 +192,9 @@ func LoadRunImage(ctx context.Context, img client.Image) (RunImage, error) {
 type RunConfig struct {
 	// Name is the instance's name, which hull's commands take.
 	Name string
+	// Hostname is the guest's host name. Empty means the container ID's
+	// first characters.
+	Hostname string
 	// Args replaces the image's Cmd when it is not empty. The image's
 	// Entrypoint is kept, as docker run keeps it.
 	Args []string
@@ -527,11 +530,15 @@ func newContainer(ctx context.Context, c *client.Client, image RunImage, cfg Run
 	if err != nil {
 		return nil, err
 	}
+	// The container ID's first characters unless the caller named the host,
+	// as nerdctl and docker name a container's host, and not the instance's
+	// name, which can be longer than the 64 bytes a Linux host name can be.
+	hostname := cfg.Hostname
+	if hostname == "" {
+		hostname = id[:hostnameLen]
+	}
 	specOpts := []oci.SpecOpts{
-		// The container ID's first characters, as nerdctl and docker name
-		// a container's host, and not the instance's name, which can be
-		// longer than the 64 bytes a Linux host name can be.
-		oci.WithHostname(id[:hostnameLen]),
+		oci.WithHostname(hostname),
 		oci.WithProcessArgs(process.Args...),
 		// The default PATH first, as docker gives an image that sets none,
 		// so the image's own replaces it.

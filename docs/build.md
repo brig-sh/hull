@@ -474,8 +474,9 @@ the bundle's can; urunc-dev/urunc f149eb7 adds that. A urunc without it
 requires a unikernel binary in every case, so it runs a plain image with
 runc, on the host's kernel. hull cannot tell which urunc the shim runs, so
 it cannot refuse that. It takes
-`--name`, `--pull`, `--mem`, `--cpus`, `--env`, `--annotation` and
-`--no-boot-assets` with their macOS meaning, and differs from macOS in these
+`--name`, `--hostname`, `--pull`, `--mem`, `--cpus`, `--env`, `--annotation`
+and `--no-boot-assets` with their macOS meaning (an unset `--hostname` is
+the container ID's first 12 characters, as on nerdctl), and differs from macOS in these
 ways:
 
 - `--detach` is required. The guest's console goes to a log file, which
@@ -610,8 +611,8 @@ ways:
     hull does not check that two instances take different addresses: the
     caller hands them out, as brig does on macOS.
 - `--net shared` has limits. There is no `--publish`, no network of a
-  sandbox's own (`--net <name>`, `hull network`), no `--dns`, `--add-host`
-  or `--hostname`, and no network other than `bridge`. urunc gives the guest
+  sandbox's own (`--net <name>`, `hull network`), no `--dns` or
+  `--add-host`, and no network other than `bridge`. urunc gives the guest
   one interface and only its first IPv4 address. A detach that fails does
   not stop the task's delete: `hull stop` prints the error as a warning,
   and the instance keeps its namespace pin and a note in `<instance>.net`

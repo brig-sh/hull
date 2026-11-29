@@ -58,7 +58,7 @@ func TestContainerBootCmdline(t *testing.T) {
 		}
 		// The boots whose line hull builds spell the network as urunc does.
 		staticNet := unikernels.LinuxNet{Address: "10.87.0.2", Gateway: "10.87.0.1", Mask: "255.255.255.0", DNS: "10.87.0.1"}
-		if got := kernelIPArg(staticNet); got != " "+ip {
+		if got := kernelIPArg(staticNet, ""); got != " "+ip {
 			t.Errorf("kernelIPArg(static) = %q, want %q", got, " "+ip)
 		}
 		for _, c := range []string{block, shared, static} {
@@ -86,8 +86,24 @@ func TestKernelIPArg(t *testing.T) {
 		{unikernels.LinuxNet{}, ""},
 		{unikernels.LinuxNet{DHCP: true}, " ip=dhcp"},
 	} {
-		if got := kernelIPArg(tc.net); got != tc.want {
+		if got := kernelIPArg(tc.net, "box"); got != tc.want {
 			t.Errorf("kernelIPArg(%+v) = %q, want %q", tc.net, got, tc.want)
+		}
+	}
+	static := unikernels.LinuxNet{Address: "10.87.0.2", Gateway: "10.87.0.1", Mask: "255.255.255.0", DNS: "10.87.0.1"}
+	for _, tc := range []struct {
+		hostname, want string
+	}{
+		{"claude-tassos-1a2b3c4d", "claude-tassos-1a2b3c4d"},
+		// An unset --hostname leaves the bundle's, which is unikernel.
+		{"unikernel", "unikernel"},
+		{"", "urunc"},
+		{"a.b", "urunc"},
+		{"a:b", "urunc"},
+	} {
+		want := " ip=10.87.0.2::10.87.0.1:255.255.255.0:" + tc.want + ":eth0:off:10.87.0.1"
+		if got := kernelIPArg(static, tc.hostname); got != want {
+			t.Errorf("kernelIPArg(static, %q) = %q, want %q", tc.hostname, got, want)
 		}
 	}
 }

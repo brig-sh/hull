@@ -18,6 +18,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/brig-sh/hull/internal/buildinfo"
@@ -83,6 +84,26 @@ type versionPayload struct {
 type capabilities struct {
 	// Gateway is absent when this binary has no network-gateway command.
 	Gateway *gatewayCapabilities `json:"gateway,omitempty"`
+	// Run is absent when this binary has no run command.
+	Run *runCapabilities `json:"run,omitempty"`
+}
+
+// runCapabilities is what this build's run takes, read from the flags the run
+// command registers. Keys are only ever added. A caller reads a missing key
+// as false.
+type runCapabilities struct {
+	// Hostname is --hostname, the guest's host name.
+	Hostname bool `json:"hostname"`
+}
+
+// hasFlag reports whether cmd registers a flag of this name.
+func hasFlag(cmd *cli.Command, name string) bool {
+	for _, f := range cmd.Flags {
+		if slices.Contains(f.Names(), name) {
+			return true
+		}
+	}
+	return false
 }
 
 // capabilitiesOf reads the capabilities of the command tree under root.
@@ -93,6 +114,9 @@ func capabilitiesOf(root *cli.Command) capabilities {
 	if gw := root.Command("network-gateway"); gw != nil {
 		g := gatewayCapabilitiesOf(gw)
 		c.Gateway = &g
+	}
+	if run := root.Command("run"); run != nil {
+		c.Run = &runCapabilities{Hostname: hasFlag(run, "hostname")}
 	}
 	return c
 }

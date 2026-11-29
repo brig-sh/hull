@@ -89,7 +89,7 @@ var serviceKeyHints = map[string]string{
 	"devices":         "device passthrough is not implemented",
 	"cap_add":         "capabilities have no meaning for a VM guest and are ignored",
 	"cap_drop":        "capabilities have no meaning for a VM guest and are ignored",
-	"hostname":        "the guest hostname cannot be set; it defaults to the image's",
+	"hostname":        "compose does not pass hostname to the guest; it defaults to the image's",
 	"mem_reservation": "memory reservations are not implemented; 'mem_limit' sets the guest's memory",
 	"cpu_shares":      "CPU shares are not implemented; 'cpus' sets whole vCPUs",
 }
