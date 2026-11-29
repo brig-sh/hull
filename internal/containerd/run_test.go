@@ -236,7 +236,7 @@ func TestNewContainerThroughDaemon(t *testing.T) {
 	// Another run of vm, on a network, and one on a gateway.
 	networked := func(n *Network) client.Container {
 		t.Helper()
-		ctr, err := newContainer(ctx, c, image, RunConfig{Name: "vm", Args: []string{"true"}, Annotations: map[string]string{
+		ctr, err := newContainer(ctx, c, image, RunConfig{Name: "vm", Hostname: "box", Args: []string{"true"}, Annotations: map[string]string{
 			ociclient.BootKernelAnnotation:    "/run/kernel",
 			ociclient.BootInitrdAnnotation:    "/run/initrd",
 			ociclient.UnikernelTypeAnnotation: "linux",
@@ -305,6 +305,14 @@ func TestNewContainerThroughDaemon(t *testing.T) {
 	if !reflect.DeepEqual(spec.Process.Args, []string{"sleep", "1"}) || spec.Process.Cwd != "/" || spec.Hostname != ctr.ID()[:12] {
 		t.Errorf("process %v in %q on host %q, want sleep 1 in / on %s, the start of the container ID",
 			spec.Process.Args, spec.Process.Cwd, spec.Hostname, ctr.ID()[:12])
+	}
+	// A run that names the host keeps the name.
+	againSpec, err := again.Spec(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if againSpec.Hostname != "box" {
+		t.Errorf("host of a run with --hostname box = %q, want box", againSpec.Hostname)
 	}
 	var paths []string
 	foo := false

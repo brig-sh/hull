@@ -18,6 +18,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -90,6 +91,34 @@ func nameFlag() cli.Flag {
 		Name:  "name",
 		Usage: "instance name (default: auto-generated)",
 	}
+}
+
+func hostnameFlag() cli.Flag {
+	return &cli.StringFlag{
+		Name:  "hostname",
+		Usage: "the guest's host name (default: the image's on macOS, the container ID's first 12 characters on Linux)",
+	}
+}
+
+// hostnameRe is one DNS label: letters, digits and '-', at most 63 bytes,
+// not starting or ending with '-'.
+var hostnameRe = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
+
+// validHostname reports whether name can be a guest's host name, one DNS
+// label. The kernel would take 64 bytes, but a dot or a ':' splits its ip=
+// argument and a longer label does not resolve.
+func validHostname(name string) bool {
+	return hostnameRe.MatchString(name)
+}
+
+// hostnameOption returns --hostname, or an error naming the flag when it
+// cannot be a host name. An unset flag is "".
+func hostnameOption(cmd *cli.Command) (string, error) {
+	name := cmd.String("hostname")
+	if name != "" && !validHostname(name) {
+		return "", fmt.Errorf("--hostname %q: want one DNS label of letters, digits and '-', at most 63 bytes", name)
+	}
+	return name, nil
 }
 
 func annotationFlag() cli.Flag {

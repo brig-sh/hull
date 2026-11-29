@@ -73,6 +73,7 @@ func runCommand() *cli.Command {
 			memFlag(),
 			cpusFlag(),
 			nameFlag(),
+			hostnameFlag(),
 			sharedDirFlag(),
 			&cli.StringSliceFlag{
 				Name: "shared-dir-fd",
@@ -169,6 +170,10 @@ func runInstance(ctx context.Context, cmd *cli.Command) error {
 	memMB := cmd.Int("mem")
 	cpus := cmd.Int("cpus")
 	instanceName := cmd.String("name")
+	hostname, err := hostnameOption(cmd)
+	if err != nil {
+		return err
+	}
 	sharedDirs := cmd.StringSlice("shared-dir")
 	sharedDirFds := cmd.StringSlice("shared-dir-fd")
 	hypervisorOverride := cmd.String("hypervisor")
@@ -413,6 +418,9 @@ func runInstance(ctx context.Context, cmd *cli.Command) error {
 		return fmt.Errorf("failed to parse OCI spec: %w", err)
 	}
 
+	if hostname != "" {
+		ociSpec.Hostname = hostname
+	}
 	if ociSpec.Annotations == nil {
 		ociSpec.Annotations = make(map[string]string)
 	}
@@ -1133,7 +1141,7 @@ exec %s "$@"
 	} else if netMode != "none" {
 		guestNet = unikernels.LinuxNet{DHCP: true}
 	}
-	ipArg := kernelIPArg(guestNet)
+	ipArg := kernelIPArg(guestNet, ociSpec.Hostname)
 
 	// Rosetta needs the generated .vz-init wrapper to register the x86_64
 	// handler, and that wrapper only exists on the virtiofs rootfs path.
@@ -2865,13 +2873,18 @@ func procConfig(uid, gid uint32, cwd string) types.ProcessConfig {
 
 // kernelIPArg returns the kernel's ip= for net, with a leading space, or ""
 // when the guest has no network. It is the spelling urunc uses on a
-// container boot's command line, for the boots whose line hull builds.
-func kernelIPArg(net unikernels.LinuxNet) string {
+// container boot's command line, for the boots whose line hull builds. The
+// kernel takes its host name from the static form; hostname is used there
+// when it is a valid one, and urunc otherwise.
+func kernelIPArg(net unikernels.LinuxNet, hostname string) string {
+	if !validHostname(hostname) {
+		hostname = "urunc"
+	}
 	switch {
 	case net.DHCP:
 		return " ip=dhcp"
 	case net.Address != "":
-		return fmt.Sprintf(" ip=%s::%s:%s:urunc:eth0:off:%s", net.Address, net.Gateway, net.Mask, net.DNS)
+		return fmt.Sprintf(" ip=%s::%s:%s:%s:eth0:off:%s", net.Address, net.Gateway, net.Mask, hostname, net.DNS)
 	}
 	return ""
 }

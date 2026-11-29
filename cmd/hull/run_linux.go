@@ -67,6 +67,7 @@ func runCommand() *cli.Command {
 			memFlag(),
 			cpusFlag(),
 			nameFlag(),
+			hostnameFlag(),
 			sharedDirFlag(),
 			&cli.StringFlag{
 				Name:  "hypervisor",
@@ -158,6 +159,10 @@ func runInstance(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 	name := cmd.String("name")
+	hostname, err := hostnameOption(cmd)
+	if err != nil {
+		return err
+	}
 	if name == "" {
 		name = generateID(8)
 	}
@@ -271,6 +276,7 @@ func runInstance(ctx context.Context, cmd *cli.Command) error {
 	cmdLineFile, cmdLineTmp := cmdLineFilesOf(logFile)
 	err = createInstance(ctx, c, image, containerd.RunConfig{
 		Name:         name,
+		Hostname:     hostname,
 		Args:         args.Tail(),
 		Env:          env,
 		MemoryMB:     int(cmd.Int("mem")),
