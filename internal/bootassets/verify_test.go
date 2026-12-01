@@ -71,7 +71,7 @@ func testPolicy() VerifyPolicy {
 // TestVerifyBundleVerifiesAPublishedBundle is the control. Without it, a
 // checker that refused everything would look like it was catching something.
 func TestVerifyBundleVerifiesAPublishedBundle(t *testing.T) {
-	stubCosign(t, true, "Verification for ghcr.io/nofireai/hull-assets...\n", nil)
+	stubCosign(t, true, "Verification for ghcr.io/brig-sh/boot-assets...\n", nil)
 	res := testPolicy().VerifyBundle(t.Context(), DefaultRepo+":darwin-arm64", testDigest)
 	if res.Outcome != BundleVerified {
 		t.Fatalf("outcome = %v, want BundleVerified (%s)", res.Outcome, res.Message())
@@ -121,7 +121,7 @@ func TestVerifyBundleChecksTheDigestNotTheTag(t *testing.T) {
 func TestVerifyBundleFailsClosedOnASignatureThatDoesNotVerify(t *testing.T) {
 	stubCosign(t, true,
 		"Error: no matching signatures: none of the expected identities matched what was "+
-			"in the certificate, got subjects [https://github.com/NOFireAI/hull-assets/"+
+			"in the certificate, got subjects [https://github.com/brig-sh/boot-assets/"+
 			".github/workflows/build-assets.yml@refs/heads/main] with issuer "+
 			"https://token.actions.githubusercontent.com\n",
 		exitErr(t, 12))

@@ -21,7 +21,7 @@
 // file on the host. That makes finding them hull's problem, which is what this
 // package is.
 //
-// The assets are built and published by NOFireAI/hull-assets, one OCI artifact
+// The assets are built and published by brig-sh/boot-assets, one OCI artifact
 // per host platform, with each file carried as its own layer under an
 // org.opencontainers.image.title annotation. There is no multi-platform index:
 // an OCI artifact has an empty config, so index descriptors come out without
@@ -66,7 +66,7 @@ const (
 
 	// DefaultRepo is where the published bundles live. The tag is appended per
 	// platform by Ref.
-	DefaultRepo = "ghcr.io/nofireai/hull-assets"
+	DefaultRepo = "ghcr.io/brig-sh/boot-assets"
 )
 
 // KernelName is not platform-independent. A Linux kernel is a bzImage on
@@ -111,7 +111,7 @@ func Dir(storeDir string) (string, error) {
 // Ref is the registry reference for this host's bundle.
 //
 // HULL_BOOT_ASSETS_REF overrides it whole, which is how you pin a version
-// (…:v0.1.0-darwin-arm64) or point at a staging registry.
+// (…:0.2.0-darwin-arm64) or point at a staging registry.
 func Ref() string {
 	if r := os.Getenv("HULL_BOOT_ASSETS_REF"); r != "" {
 		return r

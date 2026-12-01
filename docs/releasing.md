@@ -81,8 +81,7 @@ release is usable; only the DMG is missing.
 | `NOFIRE_BOT_PRIVATE_KEY` | private key of the GitHub App that mints the tap token, for the `tap` job's pull request | the App's settings page |
 | `HOMEBREW_TAP_GITHUB_TOKEN` | fallback token for the tap, used when the App token is unavailable | a fine-grained PAT with contents and pull-requests write on `homebrew-brig` |
 
-CI reads two more secrets: `HULL_ASSETS_TOKEN`, which pulls the boot bundle on
-the end-to-end runner, and `CODECOV_TOKEN`, for coverage uploads on pushes to
+CI reads one more secret, `CODECOV_TOKEN`, for coverage uploads on pushes to
 `main`.
 
 `TELEMETRY_ENDPOINT` is a repository **variable**, not a secret. Left empty,

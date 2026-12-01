@@ -267,7 +267,7 @@ func TestCheckRefRefusesAForeignRepositoryUntilItIsOptedInto(t *testing.T) {
 // half of the same finding.
 //
 // sameRepo trimmed "index.docker.io/" wherever it appeared in the string, so
-// index.docker.io/ghcr.io/nofireai/hull-assets -- a repository on Docker Hub,
+// index.docker.io/ghcr.io/brig-sh/boot-assets -- a repository on Docker Hub,
 // which anybody can create -- normalised to the published repository and was
 // accepted with no warning at all. The check meant to catch a foreign registry
 // was the thing that hid it.
@@ -289,7 +289,7 @@ func TestSameRepoDoesNotStripAPrefixThatIsNotTheRegistry(t *testing.T) {
 	// decide whether the bundle is ours. The repository path is not, and
 	// go-containerregistry rejects it outright, which checkRef reports as an
 	// unparseable reference rather than as a foreign repository.
-	if !sameRepo("GHCR.IO/nofireai/hull-assets", DefaultRepo) {
+	if !sameRepo("GHCR.IO/brig-sh/boot-assets", DefaultRepo) {
 		t.Error("the registry host should compare case-insensitively")
 	}
 }

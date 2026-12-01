@@ -59,7 +59,7 @@ func TestOutcomeIsDecidedByExitCodeNotMessage(t *testing.T) {
 		{
 			name:  "reference does not resolve",
 			code:  11,
-			out:   "Error: image tag not found: GET https://ghcr.io/v2/nofireai/hull-assets/...\n",
+			out:   "Error: image tag not found: GET https://ghcr.io/v2/brig-sh/boot-assets/...\n",
 			want:  BundleFailed,
 			boots: false,
 		},

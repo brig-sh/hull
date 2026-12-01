@@ -777,7 +777,7 @@ ways:
   record boots with a warning.
 - hull on Linux never boots or fetches the boot assets `hull assets pull`
   fetches. The bundle's initrd is built for the bundle's urunc, and under
-  that urunc the `linux-amd64` initrd from `ghcr.io/nofireai/hull-assets`
+  that urunc the `linux-amd64` initrd from `ghcr.io/brig-sh/boot-assets`
   boots a guest that cannot find the container's command. With no bundle,
   no `HULL_BOOT_ASSETS` and no `--annotation` paths, `hull run` of a plain
   image fails and says to install the bundle or supply the files. This may

@@ -433,7 +433,7 @@ var bundleGuest = bootassets.BundleGuest
 // runtime bundle's, or the local build HULL_BOOT_ASSETS names.
 //
 // It never falls back to the boot assets `hull assets pull` fetches from
-// ghcr.io/nofireai/hull-assets, nor fetches them. The linux-amd64 initrd
+// ghcr.io/brig-sh/boot-assets, nor fetches them. The linux-amd64 initrd
 // published there does not boot under the bundle's urunc: the guest reports
 // that it cannot find the container's command. Should a published bundle
 // boot under urunc on Linux, this is where the fallback would go.

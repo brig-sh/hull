@@ -385,7 +385,7 @@ func checkRef(ref string) (warning string, err error) {
 //
 // This parses rather than trimming a prefix off the string. The trim it
 // replaces stripped "index.docker.io/" wherever it appeared, so
-// index.docker.io/ghcr.io/nofireai/hull-assets normalised to the published
+// index.docker.io/ghcr.io/brig-sh/boot-assets normalised to the published
 // repository and passed the check -- a completely different registry,
 // suppressed by the very code meant to catch it. go-containerregistry does the
 // normalisation properly, including docker.io to index.docker.io, so a

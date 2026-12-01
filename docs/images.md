@@ -152,13 +152,17 @@ The generic boot assets are a kernel and an initrd, published as an OCI
 artifact:
 
 ```
-ghcr.io/nofireai/hull-assets:<os>-<arch>
+ghcr.io/brig-sh/boot-assets:<os>-<arch>
 ```
 
 On an Apple Silicon Mac that resolves to
-`ghcr.io/nofireai/hull-assets:darwin-arm64`, and on Linux to `linux-amd64` or
-`linux-arm64`, by the host's architecture. The repository is public and the
-pull is anonymous.
+`ghcr.io/brig-sh/boot-assets:darwin-arm64`, and on Linux to `linux-amd64` or
+`linux-arm64`, by the host's architecture. That tag moves with every publish.
+To pin one, set `HULL_BOOT_ASSETS_REF` to the immutable
+`ghcr.io/brig-sh/boot-assets:<version>-<os>-<arch>`, or pass it to
+`hull assets pull REF`. The bundles are built and signed by
+[brig-sh/boot-assets](https://github.com/brig-sh/boot-assets). The repository
+is public and the pull is anonymous.
 
 ```bash
 hull assets show           # where they are, and whether they are present
@@ -172,8 +176,9 @@ The kernel file is named `Image` on arm64 and `bzImage` on amd64. The initrd is
 `container-initrd`. Both live at `<store>/assets/` alongside a
 `provenance.json`.
 
-hull boots the single-binary initrd of hull-assets 0.1.11 or later, with the
-command line urunc builds for it. An older initrd does not boot with that line.
+hull boots the single-binary initrd, with the command line urunc builds for
+it. boot-assets publishes that initrd, as hull-assets did from 0.1.11 on. An
+older initrd does not boot with that line.
 A store keeps the assets it fetched, so after upgrading hull from an earlier
 release, replace them once:
 

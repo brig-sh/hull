@@ -157,7 +157,7 @@ func seedRecordedBootAssets(t *testing.T) (dir, kernel, initrd string) {
 		files[name] = bootassets.File{SHA256: hex.EncodeToString(sum[:]), Size: int64(len(content))}
 	}
 	record, err := json.Marshal(bootassets.Provenance{
-		Ref:            "ghcr.io/nofireai/hull-assets:darwin-arm64",
+		Ref:            "ghcr.io/brig-sh/boot-assets:darwin-arm64",
 		Digest:         "sha256:abc",
 		VerifiedDigest: "sha256:abc",
 		Files:          files,
