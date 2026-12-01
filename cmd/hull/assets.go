@@ -100,8 +100,20 @@ func assetsCommand() *cli.Command {
 						if err != nil {
 							return err
 						}
-						_, err = fmt.Fprintf(cmd.Writer, "boot assets are already present in %s (use --force to replace them)\n", dir)
-						return err
+						// A record that names another reference is another
+						// hull's bundle, and Ensure would fetch over it at the
+						// next run. Fetch it now, while there is a network: a
+						// pull is how a host gets ready to boot offline. Files
+						// with no record, as a runtime bundle installs them,
+						// stay as they are.
+						have := bootassets.CachedRef(storeDir)
+						if have == "" || have == ref {
+							_, err = fmt.Fprintf(cmd.Writer, "boot assets are already present in %s (use --force to replace them)\n", dir)
+							return err
+						}
+						if _, err := fmt.Fprintf(cmd.Writer, "boot assets in %s are %s, not %s; fetching it\n", dir, have, ref); err != nil {
+							return err
+						}
 					}
 					err = bootassets.Fetch(ctx, ref, storeDir)
 					if err != nil {
