@@ -80,3 +80,21 @@ func TestHostnameOption(t *testing.T) {
 		}
 	}
 }
+
+// /urunc-hostname gets the check the kernel's ip= gets, so the initrd and the
+// line cannot name two different hosts. A local bundle's config.json is the
+// one source nothing else checks.
+func TestInitrdHostname(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"claude-tassos-1a2b3c4d", "claude-tassos-1a2b3c4d"},
+		{"", ""},
+		{"foo.bar", ""},
+		{"a:b", ""},
+		{"-box", ""},
+		{strings.Repeat("a", 64), ""},
+	} {
+		if got := initrdHostname(tc.in); got != tc.want {
+			t.Errorf("initrdHostname(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

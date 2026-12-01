@@ -111,6 +111,18 @@ func validHostname(name string) bool {
 	return hostnameRe.MatchString(name)
 }
 
+// initrdHostname is what goes in the boot initrd's /urunc-hostname: name when
+// it passes validHostname, the check the kernel's ip= gets too, so the line
+// and the file never name two different hosts. A local bundle's config.json
+// is not checked anywhere else. "" writes no file, and the guest keeps the
+// name the line gave it.
+func initrdHostname(name string) string {
+	if !validHostname(name) {
+		return ""
+	}
+	return name
+}
+
 // hostnameOption returns --hostname, or an error naming the flag when it
 // cannot be a host name. An unset flag is "".
 func hostnameOption(cmd *cli.Command) (string, error) {
