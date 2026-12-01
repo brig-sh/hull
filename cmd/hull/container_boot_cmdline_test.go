@@ -15,8 +15,9 @@ func hasParam(cmdline, p string) bool {
 }
 
 // urunc builds a container boot's command line; these are the parts hull
-// relies on. The single-binary initrd's /init takes the root the line names,
-// /vz-init its virtiofs tag, so only a block boot names one. Vz reboots on a
+// relies on. Every boot starts the initrd's /init, which takes the root the
+// line names: /dev/vda for a block boot, the virtiofs tag rootfs otherwise,
+// and none for overlay-block, whose initrd markers name it. Vz reboots on a
 // reset, so its guests power off at the end and only stop on a panic. hvi
 // ends the run on a reset, so panic=-1 stops a panicked guest there too.
 func TestContainerBootCmdline(t *testing.T) {
@@ -28,7 +29,7 @@ func TestContainerBootCmdline(t *testing.T) {
 		hypervisors.VzVmm:  {"console=hvc0", "8250.nr_uarts=0"},
 	}
 	for _, vmm := range []hypervisors.VmmType{hypervisors.HviVmm, hypervisors.VzVmm} {
-		block, err := containerBootCmdline(vmm, true, unikernels.LinuxNet{DHCP: true}, "", cmd)
+		block, err := containerBootCmdline(vmm, containerRootBlock, unikernels.LinuxNet{DHCP: true}, "", cmd)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -37,16 +38,28 @@ func TestContainerBootCmdline(t *testing.T) {
 				t.Errorf("%s block cmdline %q lacks %q", vmm, block, want)
 			}
 		}
-		shared, err := containerBootCmdline(vmm, false, unikernels.LinuxNet{}, "", cmd)
+		shared, err := containerBootCmdline(vmm, containerRootVirtiofs, unikernels.LinuxNet{}, "", cmd)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !hasParam(shared, "rdinit=/vz-init") || strings.Contains(shared, "root=") {
-			t.Errorf("%s virtiofs cmdline %q: want rdinit=/vz-init and no root=", vmm, shared)
+		for _, want := range []string{"rdinit=/init", "root=rootfs", "rootfstype=virtiofs"} {
+			if !hasParam(shared, want) {
+				t.Errorf("%s virtiofs cmdline %q lacks %q", vmm, shared, want)
+			}
+		}
+		if strings.Contains(shared, "vz-init") {
+			t.Errorf("%s virtiofs cmdline %q starts vz-init, which urunit no longer has", vmm, shared)
+		}
+		overlay, err := containerBootCmdline(vmm, containerRootOverlayBlock, unikernels.LinuxNet{}, "", cmd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !hasParam(overlay, "rdinit=/init") || strings.Contains(overlay, "root=") {
+			t.Errorf("%s overlay-block cmdline %q: want rdinit=/init and no root=", vmm, overlay)
 		}
 		// A static address on the gateway's default subnet, 10.87.0.0/24, as a
 		// `hull run` with a network passes it.
-		static, err := containerBootCmdline(vmm, false, unikernels.LinuxNet{
+		static, err := containerBootCmdline(vmm, containerRootVirtiofs, unikernels.LinuxNet{
 			Address: "10.87.0.2", Gateway: "10.87.0.1", Mask: "255.255.255.0", DNS: "10.87.0.1",
 		}, "", cmd)
 		if err != nil {
@@ -61,7 +74,7 @@ func TestContainerBootCmdline(t *testing.T) {
 		if got := kernelIPArg(staticNet, ""); got != " "+ip {
 			t.Errorf("kernelIPArg(static) = %q, want %q", got, " "+ip)
 		}
-		for _, c := range []string{block, shared, static} {
+		for _, c := range []string{block, shared, overlay, static} {
 			if strings.Contains(c, " -- ") || strings.Contains(c, "echo hi") {
 				t.Errorf("%s cmdline %q carries the command, which travels in /urunc-cmd", vmm, c)
 			}
@@ -95,7 +108,7 @@ func TestContainerBootCmdlineHostname(t *testing.T) {
 			{"-box", "urunc"},
 			{strings.Repeat("a", 64), "urunc"},
 		} {
-			line, err := containerBootCmdline(vmm, false, static, tc.hostname, cmd)
+			line, err := containerBootCmdline(vmm, containerRootVirtiofs, static, tc.hostname, cmd)
 			if err != nil {
 				t.Fatal(err)
 			}

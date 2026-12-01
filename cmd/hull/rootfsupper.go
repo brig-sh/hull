@@ -62,7 +62,7 @@ func hviRootfsUpper(containerBoot bool, vmm hypervisors.VmmType, rootfsType stri
 // prepareRootfsUpper returns the instance's overlay upper layer, creating it on
 // first boot and reusing it on every later one.
 //
-// kind "virtiofs" is a directory hvi exports read-write; vz-init makes the
+// kind "virtiofs" is a directory hvi exports read-write; /init makes the
 // upper and work directories inside it. kind "block" is a sparse ext4 image
 // the VMM attaches as a disk. mke2fs is told the storage is already
 // zeroed, which a fresh sparse file is, so it writes only the metadata it needs

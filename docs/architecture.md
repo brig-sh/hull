@@ -72,7 +72,7 @@ mode:
 
 | Wrapper | Used for | What it does |
 |---|---|---|
-| `/vz-init` in the generic initrd | `vz` with a plain OCI image | mounts the read-only virtiofs export as the lower layer of a tmpfs overlay, restores the OCI metadata, then `switch_root` into the entrypoint |
+| `/init` in the generic initrd | `vz` and `hvi` with a plain OCI image | mounts the root `root=rootfs rootfstype=virtiofs` names, under a tmpfs overlay when `/urunc-overlay` asks (Vz's read-only export), restores the OCI metadata, then `switch_root` into the entrypoint |
 | `.vz-init` | `vz` with virtiofs | overlayfs with a tmpfs upper layer, `pivot_root`, devtmpfs, devpts, `resolv.conf`, then `exec urunit` |
 | `.qemu-init` | `qemu` with 9pfs | devtmpfs, devpts, a tmpfs on `/tmp`, `resolv.conf`, then `exec urunit` |
 | `.block-init` | any backend with an ext4 block rootfs | devtmpfs, devpts, a tmpfs on `/tmp`, `resolv.conf`, then `exec urunit` |
