@@ -1110,10 +1110,12 @@ exec %s "$@"
 				return fmt.Errorf("add hosts file to boot initrd: %w", err)
 			}
 		}
-		if ociSpec.Hostname != "" {
-			if err := initrd.AddFileToInitrd(initrdPath, ociSpec.Hostname+"\n", "/urunc-hostname"); err != nil {
+		if name := initrdHostname(ociSpec.Hostname); name != "" {
+			if err := initrd.AddFileToInitrd(initrdPath, name+"\n", "/urunc-hostname"); err != nil {
 				return fmt.Errorf("add hostname to boot initrd: %w", err)
 			}
+		} else if ociSpec.Hostname != "" {
+			log.Warnf("Host name %q is not one DNS label of letters, digits and '-'; the guest keeps its default", ociSpec.Hostname)
 		}
 		if rosetta {
 			if err := initrd.AddFileToInitrd(initrdPath, "true\n", "/urunc-rosetta"); err != nil {
@@ -2920,8 +2922,9 @@ const (
 // command reaches the guest in /urunc-cmd, so it stays off the line.
 //
 // hostname goes in the host name field of a static ip=. It passes the same
-// check as in kernelIPArg, so both lines name the same host. One that fails
-// it is left out, and urunc puts its default, urunc, there.
+// check as in kernelIPArg and initrdHostname, so the two lines and
+// /urunc-hostname name the same host. One that fails it is left out, and
+// urunc puts its default, urunc, there.
 func containerBootCmdline(vmm hypervisors.VmmType, root string, guestNet unikernels.LinuxNet, hostname string, cmd []string) (string, error) {
 	if !validHostname(hostname) {
 		hostname = ""
