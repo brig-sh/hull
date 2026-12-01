@@ -1153,7 +1153,7 @@ exec %s "$@"
 		// An overlay-block root takes the virtiofs line: /vz-init and no
 		// root=. The initrd's /urunc-rootfs-lower and /urunc-rootfs-upper name
 		// the root, and /init refuses a root= next to them.
-		kernelCmdline, err = containerBootCmdline(vmmType, rootfsDiskImage != "", guestNet, cmdLine)
+		kernelCmdline, err = containerBootCmdline(vmmType, rootfsDiskImage != "", guestNet, ociSpec.Hostname, cmdLine)
 		if err != nil {
 			return err
 		}
@@ -2893,7 +2893,14 @@ func kernelIPArg(net unikernels.LinuxNet, hostname string) string {
 // boot. urunc builds it, next to the initrd contract it belongs to: the
 // init role, the root, the console, the network and how the guest ends. The
 // command reaches the guest in /urunc-cmd, so it stays off the line.
-func containerBootCmdline(vmm hypervisors.VmmType, blockRootfs bool, guestNet unikernels.LinuxNet, cmd []string) (string, error) {
+//
+// hostname goes in the host name field of a static ip=. It passes the same
+// check as in kernelIPArg, so both lines name the same host. One that fails
+// it is left out, and urunc puts its default, urunc, there.
+func containerBootCmdline(vmm hypervisors.VmmType, blockRootfs bool, guestNet unikernels.LinuxNet, hostname string, cmd []string) (string, error) {
+	if !validHostname(hostname) {
+		hostname = ""
+	}
 	l := &unikernels.Linux{
 		Monitor:       string(vmm),
 		RootFsType:    "virtiofs",
@@ -2902,6 +2909,7 @@ func containerBootCmdline(vmm hypervisors.VmmType, blockRootfs bool, guestNet un
 		// hull's console has always shown the kernel's boot messages.
 		Verbose:    true,
 		Net:        guestNet,
+		Hostname:   hostname,
 		ProcConfig: types.ProcessConfig{Args: cmd},
 	}
 	if blockRootfs {
