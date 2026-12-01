@@ -957,29 +957,42 @@ afterwards.
 
 hull consumes [urunc](https://github.com/urunc-dev/urunc) as a Go dependency.
 The darwin work hull needs, the Vz backend, exec, console, the GUI window flags,
-the HVI backend and the generic container initrd, lives on the upstream branch
-`feat/initrd-hvi-backend-v0.8.0`, which is the darwin commits rebased onto the
-v0.8.0 release. `go.mod` requires that branch's tip as a pseudo-version:
+the HVI backend and the generic container initrd, lives on the `brig` branch of
+[NOFireAI/urunc_fork](https://github.com/NOFireAI/urunc_fork). That branch is
+urunc main with the brig line on top. The fork keeps the module path
+`github.com/urunc-dev/urunc`, so `go.mod` requires that path and a `replace`
+takes it from the fork. Both name the same commit of the branch, as a
+pseudo-version:
 
 ```
-require github.com/urunc-dev/urunc v0.8.1-0.<date>-<sha>
+require github.com/urunc-dev/urunc v0.8.2-0.<date>-<sha>
+replace github.com/urunc-dev/urunc => github.com/NOFireAI/urunc_fork v0.8.2-0.<date>-<sha>
 ```
 
-There is no `replace`. The module is the upstream repository itself.
-
-When the branch moves, refresh the pin **by commit**, not by branch name. Go
-refuses `@feat/initrd-hvi-backend-v0.8.0` as a disallowed version string,
-because the name ends in something that parses as one:
+The replace has no version on its left side, so Go never fetches upstream
+urunc at the required version. When the branch moves, refresh the pin **by
+commit**, not by branch name:
 
 ```bash
-go get github.com/urunc-dev/urunc@<sha of the branch tip>
+v=$(GOPROXY=direct go list -m -f '{{.Version}}' github.com/NOFireAI/urunc_fork@<sha>)
+go mod edit -require github.com/urunc-dev/urunc@$v \
+  -replace github.com/urunc-dev/urunc=github.com/NOFireAI/urunc_fork@$v
 go mod tidy
 ```
 
-A pseudo-version only lives while its commit is reachable upstream. If the
-branch is deleted once it merges, move the pin to the merge commit or to the
-tag that carries the work. Once the darwin work is in a tagged release, require
-that tag.
+A `replace` applies only in the module that declares it. hull's root module is
+not imported by anything today; a module that does import one of its packages
+(`pkg/store`, `pkg/ociclient`) has to carry the same `replace`, since the
+required pseudo-version does not exist in urunc-dev/urunc.
+
+Check that the pseudo-version ends in that commit. The same commit is
+`URUNC_REF` in boot-assets' `PINS` and in community-images' `images/agent.mk`,
+and boot-assets' `ci/check-pin-coherence.sh` compares the three. Move them
+together.
+
+A pseudo-version only lives while its commit is reachable in the fork. Once
+the darwin work is in a tagged urunc release, require that tag and drop the
+`replace`.
 
 For local development against a live checkout, use an uncommitted `go.work`,
 which is gitignored, rather than editing `go.mod`:
@@ -1002,15 +1015,17 @@ reads into the spec, since urunc's shim copies any the spec lacks from the
 image, and keeps images from setting the ones urunc reads from the spec
 alone (`uruncKeys` and `hostKeys` in `internal/containerd/urunc.go`).
 `internal/urunckeys` checks those lists against the bundle's urunc. It is a
-module of its own, whose `go.mod` requires the commit the bundle's
-`pins.env` names as `URUNC_REF`, and it reads the lists from its
+module of its own, whose `go.mod` requires and replaces urunc at the commit
+the bundle's `pins.env` names as `URUNC_REF`, and it reads the lists from its
 `keys.json`, which a test in `internal/containerd` keeps equal to them.
 When the bundle moves to another urunc, move that module's pin:
 
 ```bash
 cd internal/urunckeys
 export GOWORK=off
-go get github.com/urunc-dev/urunc@<URUNC_REF of the bundle>
+v=$(GOPROXY=direct go list -m -f '{{.Version}}' github.com/NOFireAI/urunc_fork@<URUNC_REF of the bundle>)
+go mod edit -require github.com/urunc-dev/urunc@$v \
+  -replace github.com/urunc-dev/urunc=github.com/NOFireAI/urunc_fork@$v
 go mod tidy
 go test -count=1 ./...
 ```

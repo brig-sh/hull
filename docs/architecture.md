@@ -129,6 +129,6 @@ with `--gateway-sock`. See [networking.md](networking.md) and
 | `hvi.pin` | the `hvi` VMM release hull ships, fetched by `scripts/fetch-hvi.sh` |
 
 hull consumes [urunc](https://github.com/urunc-dev/urunc) as a Go dependency
-for the darwin hypervisor backends and the generic container initrd. The
-pinned version is a branch tip rather than a tagged release; see
-[build.md](build.md#the-urunc-dependency).
+for the darwin hypervisor backends and the generic container initrd. It takes
+urunc from a commit of the `brig` branch of NOFireAI/urunc_fork, not from a
+tagged release; see [build.md](build.md#the-urunc-dependency).
