@@ -3,11 +3,12 @@ module github.com/brig-sh/hull/internal/urunckeys
 go 1.26.8
 
 // The urunc the brig-standalone-linux bundle has to ship with this hull:
-// urunc-dev/urunc@5c6bc70, which reads the gateway's annotations, a child
-// of 3c00b69, the URUNC_REF of the bundle's pins.env from v0.1.0-rc21.
-// Move it with the bundle, not with the urunc the root go.mod requires for
-// the macOS backends.
-require github.com/urunc-dev/urunc v0.8.2-0.20261110121113-5c6bc7060d4f
+// the brig branch of NOFireAI/urunc_fork at d5db100, which keeps the module
+// path github.com/urunc-dev/urunc. The require names that commit, as the
+// bundle's build-bundle.sh reads it, and the replace takes the module from
+// the fork. Move it with the bundle, not with the urunc the root go.mod
+// requires for the macOS backends.
+require github.com/urunc-dev/urunc v0.8.2-0.20261201190506-d5db1008ee9e
 
 require (
 	cyphar.com/go-pathrs v0.2.6 // indirect
@@ -18,7 +19,6 @@ require (
 	github.com/cavaliergopher/cpio v1.0.1 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/checkpoint-restore/go-criu/v8 v8.5.0 // indirect
-	github.com/cilium/ebpf v0.22.0 // indirect
 	github.com/containerd/cgroups/v3 v3.1.3 // indirect
 	github.com/containerd/console v1.0.5 // indirect
 	github.com/containerd/containerd/api v1.12.0 // indirect
@@ -28,7 +28,6 @@ require (
 	github.com/containerd/log v0.2.0 // indirect
 	github.com/coreos/go-systemd/v22 v22.7.0 // indirect
 	github.com/cyphar/filepath-securejoin v0.7.0 // indirect
-	github.com/elastic/go-seccomp-bpf v1.6.0 // indirect
 	github.com/go-logr/logr v1.4.4 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
 	github.com/godbus/dbus/v5 v5.2.4 // indirect
@@ -37,16 +36,16 @@ require (
 	github.com/jackpal/gateway v1.2.0 // indirect
 	github.com/mattn/go-colorable v0.1.16 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
-	github.com/moby/sys/capability v0.4.0 // indirect
-	github.com/moby/sys/mountinfo v0.7.2 // indirect
+	github.com/moby/sys/capability v0.5.0 // indirect
+	github.com/moby/sys/mountinfo v0.7.3 // indirect
 	github.com/moby/sys/user v0.4.1 // indirect
 	github.com/moby/sys/userns v0.2.1 // indirect
 	github.com/mrunalp/fileutils v0.5.1 // indirect
 	github.com/nubificus/hedge_cli v0.0.3 // indirect
-	github.com/opencontainers/cgroups v0.1.0 // indirect
+	github.com/opencontainers/cgroups v0.1.1 // indirect
 	github.com/opencontainers/go-digest v1.0.0 // indirect
 	github.com/opencontainers/image-spec v1.1.1 // indirect
-	github.com/opencontainers/runc v1.5.2 // indirect
+	github.com/opencontainers/runc v1.5.3 // indirect
 	github.com/opencontainers/runtime-spec v1.3.0 // indirect
 	github.com/opencontainers/selinux v1.15.1 // indirect
 	github.com/pkg/errors v0.9.1 // indirect
@@ -63,6 +62,8 @@ require (
 	go.opentelemetry.io/otel/trace v1.47.0 // indirect
 	golang.org/x/net v0.61.0 // indirect
 	golang.org/x/sync v0.24.0 // indirect
-	golang.org/x/sys v0.49.0 // indirect
+	golang.org/x/sys v0.50.0 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
 )
+
+replace github.com/urunc-dev/urunc => github.com/NOFireAI/urunc_fork v0.8.2-0.20261201190506-d5db1008ee9e
