@@ -42,7 +42,7 @@ image.
    it at `~/.hull/store`. See [storage.md](storage.md) for why.
 2. Pulls `ubuntu:latest` into the store's image cache.
 3. Downloads the generic boot assets, a kernel and an initrd, from the public
-   OCI artifact `ghcr.io/nofireai/hull-assets`. The pull is anonymous and needs
+   OCI artifact `ghcr.io/brig-sh/boot-assets`. The pull is anonymous and needs
    no login.
 
 To do step 3 ahead of time, or on a host that will later be offline:

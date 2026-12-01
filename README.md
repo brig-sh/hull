@@ -80,7 +80,7 @@ The first run does three things that later runs skip. It creates the store at
 `~/.hull/store`, which is a case-sensitive APFS volume hull makes and mounts
 for you. It pulls `ubuntu:latest`. It also downloads the generic boot assets,
 a kernel and an initrd, from the public OCI artifact
-`ghcr.io/nofireai/hull-assets`. That pull is anonymous and needs no login.
+`ghcr.io/brig-sh/boot-assets`. That pull is anonymous and needs no login.
 
 That example needs no network inside the guest, so it does not need `--net`.
 Networking is the part where the three backends differ most, so read

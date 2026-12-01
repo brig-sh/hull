@@ -802,7 +802,6 @@ jobs:
         with:
           hull-bin: ./dist/hull_arm64
           store-dir: ${{ runner.temp }}/../urunc-ci-store
-          registry-token: ${{ secrets.HULL_ASSETS_TOKEN }}
 
       # HVI e2e: boots an unmodified OCI image on the hvi backend, which
       # exercises the signed VMM, the host kernel and initrd, and the
@@ -999,7 +998,6 @@ jobs:
         with:
           hull-bin: ./dist/hull_arm64
           store-dir: ${{ env.HULL_STORE_DIR }}
-          registry-token: ${{ secrets.HULL_ASSETS_TOKEN }}
 
       # vz boot: one real microVM on the vz backend from a public image, driven
       # on a PTY so a hung guest console fails the job instead of hanging it. If
@@ -1135,7 +1133,6 @@ jobs:
         with:
           hull-bin: ./dist/hull_arm64
           store-dir: ${{ env.HULL_STORE_DIR }}
-          registry-token: ${{ secrets.HULL_ASSETS_TOKEN }}
 
       # vz boot: one real microVM on the vz backend, driven on a PTY so a hung
       # guest console fails the job instead of hanging it. With SIP off the ad-hoc

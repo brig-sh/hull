@@ -30,12 +30,11 @@ import (
 // This file answers the question the provenance record cannot: was the bundle
 // genuine when it arrived?
 //
-// hull-assets signs every published bundle with keyless cosign, so the
+// boot-assets signs every published bundle with keyless cosign, so the
 // signature is bound to the workflow, in the repository, that built it, and is
-// recorded in Sigstore's public transparency log. That has been true and
-// verified on all three platform tags for a while -- and until now nothing on
-// the consuming side looked at it. A signature nobody checks is decoration,
-// and worse than none, because it is quoted as though it were a control.
+// recorded in Sigstore's public transparency log. A signature nobody checks is
+// decoration, and worse than none, because it is quoted as though it were a
+// control.
 //
 // It shells out to cosign rather than linking sigstore, which is what brig
 // does in internal/verify for the same reason: linking it pulls in around two
@@ -101,7 +100,7 @@ type VerifyPolicy struct {
 	Timeout time.Duration
 }
 
-// DefaultVerifyPolicy matches what NOFireAI/hull-assets publishes.
+// DefaultVerifyPolicy matches what brig-sh/boot-assets publishes.
 //
 // The identity is anchored at both ends and names the workflow file and the
 // branch, so a signature from another workflow in the same repository -- or
@@ -109,7 +108,7 @@ type VerifyPolicy struct {
 func DefaultVerifyPolicy() VerifyPolicy {
 	return VerifyPolicy{
 		Repo:     DefaultRepo,
-		Identity: `^https://github\.com/NOFireAI/hull-assets/\.github/workflows/build-assets\.yml@refs/heads/main$`,
+		Identity: `^https://github\.com/brig-sh/boot-assets/\.github/workflows/build-assets\.yml@refs/heads/main$`,
 		Issuer:   "https://token.actions.githubusercontent.com",
 		Cosign:   "cosign",
 		// cosign talks to Fulcio and Rekor, so it is a network operation and

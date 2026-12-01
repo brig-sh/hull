@@ -367,7 +367,6 @@ stderr are terminals.
 
 `HULL_BIN`, `HULL_STORE_DIR` and `HULL_TEST_LOG_DIR` are read only by the
 harnesses under [test/](../test/README.md), never by hull itself.
-`HULL_ASSETS_TOKEN` is a CI secret, not something the binary reads.
 
 The `vz-runner` component reads no environment variables at all. Every
 configuration value reaches it as a command-line argument from hull.
