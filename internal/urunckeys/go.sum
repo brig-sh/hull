@@ -6,8 +6,8 @@ github.com/Microsoft/go-winio v0.6.4 h1:kJF2pamtYCWXf0xAT8sAkwKC0pMl2HYBrRPHAqyU
 github.com/Microsoft/go-winio v0.6.4/go.mod h1:1xl5JXG4ze/m74GH6Dc4Mwxfc3VL5siRVQjIAlHH07U=
 github.com/Microsoft/hcsshim v0.15.0 h1:AWiHGf0+9f7cDcfhuU3zXORCAPmIOWzTYfHhcrMcx3U=
 github.com/Microsoft/hcsshim v0.15.0/go.mod h1:eStXUkML1Fmkgmwr6XHbYkBC1j7p2FA8ZtA9dyRMbts=
-github.com/NOFireAI/urunc_fork v0.8.2-0.20261201190506-d5db1008ee9e h1:b886GiVvhgczokdR+EZoaqAexSXI9jdBFUeSA1LpmB4=
-github.com/NOFireAI/urunc_fork v0.8.2-0.20261201190506-d5db1008ee9e/go.mod h1:rZbZVO1c6rSAinvQmFctsNNCc0Y6M/dJuxf4Oup+3PA=
+github.com/NOFireAI/urunc_fork v0.8.2-0.20261201194151-4b4e8a72f618 h1:NuBHCPyHGTrGaumQup8vWPo/Rpw4FzhC11wXbJt9WaY=
+github.com/NOFireAI/urunc_fork v0.8.2-0.20261201194151-4b4e8a72f618/go.mod h1:rZbZVO1c6rSAinvQmFctsNNCc0Y6M/dJuxf4Oup+3PA=
 github.com/aperturerobotics/protobuf-go-lite v0.19.0 h1:7Veh1XY7pkswacItBnTR+skvPyNIFdOPg0tb3X0Yd/E=
 github.com/aperturerobotics/protobuf-go-lite v0.19.0/go.mod h1:3Ay/E7iaw2KWLirK3+dDdNJZHK0hu8Y1/kKeYeUa+8s=
 github.com/cavaliergopher/cpio v1.0.1 h1:KQFSeKmZhv0cr+kawA3a0xTQCU4QxXF1vhU7P7av2KM=

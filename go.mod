@@ -25,7 +25,7 @@ require (
 	github.com/opencontainers/runtime-spec v1.3.0
 	github.com/sirupsen/logrus v1.10.2
 	github.com/urfave/cli/v3 v3.14.0
-	github.com/urunc-dev/urunc v0.8.2-0.20261201190506-d5db1008ee9e
+	github.com/urunc-dev/urunc v0.8.2-0.20261201194151-4b4e8a72f618
 	golang.org/x/sys v0.50.0
 	golang.org/x/term v0.47.0
 	gopkg.in/yaml.v3 v3.0.1
@@ -122,7 +122,7 @@ require (
 // single-binary initrd that boot-assets builds from the same commit. urunc's
 // own runs hand that initrd the container's command in urunit.conf. hull's
 // macOS runs write it to /urunc-cmd instead.
-replace github.com/urunc-dev/urunc => github.com/NOFireAI/urunc_fork v0.8.2-0.20261201190506-d5db1008ee9e
+replace github.com/urunc-dev/urunc => github.com/NOFireAI/urunc_fork v0.8.2-0.20261201194151-4b4e8a72f618
 
 // The telemetry client is a module of its own so that brig, which sends its
 // own events through it, can link it without taking hull's dependencies along.

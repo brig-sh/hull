@@ -761,7 +761,7 @@ func runInstance(ctx context.Context, cmd *cli.Command) error {
 	// HULL_ROOTFS_MODE=overlay-block: the container root is an overlay of a
 	// read-only ext4 image of the store rootfs (disk0) and the instance's
 	// own ext4 upper (disk1). Both reach the VMM as block devices, and
-	// vz-init finds them by serial from the /urunc-rootfs-lower and
+	// /init finds them by serial from the /urunc-rootfs-lower and
 	// /urunc-rootfs-upper markers.
 	containerRootfsLower := ""
 	var containerBlockDevs []types.BlockDevSpec
@@ -1061,9 +1061,15 @@ exec %s "$@"
 				return fmt.Errorf("add virtio-fs shares to boot initrd: %w", err)
 			}
 		}
-		if containerRootfsDirect {
-			if err := initrd.AddFileToInitrd(initrdPath, "true\n", "/urunc-rootfs-direct"); err != nil {
-				return fmt.Errorf("select direct writable rootfs in boot initrd: %w", err)
+		// /init mounts the root the command line names directly, and under
+		// an overlay only when a marker asks for one: the overlay-block and
+		// persistent-upper markers below, or /urunc-overlay, a tmpfs upper
+		// over a share the guest must not write. That is every virtiofs root
+		// but hvi's per-instance clone, which is exported read-write.
+		if rootfsDiskImage == "" && !containerRootfsDirect &&
+			containerRootfsLower == "" && containerRootfsUpper == "" {
+			if err := initrd.AddFileToInitrd(initrdPath, "true\n", "/urunc-overlay"); err != nil {
+				return fmt.Errorf("select a tmpfs overlay over the rootfs in boot initrd: %w", err)
 			}
 		}
 		if containerRootfsLower != "" {
@@ -1150,10 +1156,17 @@ exec %s "$@"
 	}
 
 	if containerBoot {
-		// An overlay-block root takes the virtiofs line: /vz-init and no
-		// root=. The initrd's /urunc-rootfs-lower and /urunc-rootfs-upper name
-		// the root, and /init refuses a root= next to them.
-		kernelCmdline, err = containerBootCmdline(vmmType, rootfsDiskImage != "", guestNet, ociSpec.Hostname, cmdLine)
+		// An overlay-block root names no root= on the line: the initrd's
+		// /urunc-rootfs-lower and /urunc-rootfs-upper name it, and /init
+		// refuses a root= next to them.
+		root := containerRootVirtiofs
+		switch {
+		case containerRootfsLower != "":
+			root = containerRootOverlayBlock
+		case rootfsDiskImage != "":
+			root = containerRootBlock
+		}
+		kernelCmdline, err = containerBootCmdline(vmmType, root, guestNet, ociSpec.Hostname, cmdLine)
 		if err != nil {
 			return err
 		}
@@ -1452,7 +1465,7 @@ exec %s "$@"
 		log.Debugf("Shared directory: host=%s guest=%s tag=%s readOnly=%t",
 			sh.host, sh.guest, sh.tag, sh.readOnly)
 	}
-	// HULL_HVI_ROOTFS_UPPER: vz-init mounts the upper layer by kind, a
+	// HULL_HVI_ROOTFS_UPPER: /init mounts the upper layer by kind, a
 	// writable tag named rootfs-upper or the guest's only disk. The
 	// overlay-block kinds name serials instead and their disks are already in
 	// containerBlockDevs.
@@ -2889,21 +2902,33 @@ func kernelIPArg(net unikernels.LinuxNet, hostname string) string {
 	return ""
 }
 
+// The root of a container boot, as urunc's command line names it.
+const (
+	// containerRootVirtiofs is the virtiofs tag rootfs: root=rootfs
+	// rootfstype=virtiofs.
+	containerRootVirtiofs = "virtiofs"
+	// containerRootBlock is hull's ext4 image of the rootfs, /dev/vda.
+	containerRootBlock = "block"
+	// containerRootOverlayBlock is HULL_ROOTFS_MODE=overlay-block. The
+	// initrd's markers name the root, so the line names none.
+	containerRootOverlayBlock = "overlay-block"
+)
+
 // containerBootCmdline is the kernel command line of a generic container
 // boot. urunc builds it, next to the initrd contract it belongs to: the
-// init role, the root, the console, the network and how the guest ends. The
+// init, the root, the console, the network and how the guest ends. The
 // command reaches the guest in /urunc-cmd, so it stays off the line.
 //
 // hostname goes in the host name field of a static ip=. It passes the same
 // check as in kernelIPArg, so both lines name the same host. One that fails
 // it is left out, and urunc puts its default, urunc, there.
-func containerBootCmdline(vmm hypervisors.VmmType, blockRootfs bool, guestNet unikernels.LinuxNet, hostname string, cmd []string) (string, error) {
+func containerBootCmdline(vmm hypervisors.VmmType, root string, guestNet unikernels.LinuxNet, hostname string, cmd []string) (string, error) {
 	if !validHostname(hostname) {
 		hostname = ""
 	}
 	l := &unikernels.Linux{
 		Monitor:       string(vmm),
-		RootFsType:    "virtiofs",
+		RootFsType:    root,
 		ContainerBoot: true,
 		InitrdConf:    true,
 		// hull's console has always shown the kernel's boot messages.
@@ -2912,8 +2937,7 @@ func containerBootCmdline(vmm hypervisors.VmmType, blockRootfs bool, guestNet un
 		Hostname:   hostname,
 		ProcConfig: types.ProcessConfig{Args: cmd},
 	}
-	if blockRootfs {
-		l.RootFsType = "block"
+	if root == containerRootBlock {
 		l.RootFsFsType = "ext4"
 	}
 	return l.CommandString()
