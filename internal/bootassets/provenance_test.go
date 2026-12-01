@@ -477,3 +477,23 @@ func TestProvenanceRecordsTheVerifiedDigest(t *testing.T) {
 		t.Fatalf("VerifiedDigest = %q, want it empty when nothing was verified", got.VerifiedDigest)
 	}
 }
+
+// A cache that is intact but was fetched from another reference is the bundle
+// of another hull. Ensure fetches this hull's instead, and CachedRef is what
+// it decides by.
+func TestCachedRefNamesWhereTheCacheCameFrom(t *testing.T) {
+	t.Setenv("HULL_BOOT_ASSETS_REF", "")
+	storeDir, _ := seedVerifiedAssets(t)
+	if err := VerifyCached(storeDir); err != nil {
+		t.Fatalf("VerifyCached on the seeded cache: %v", err)
+	}
+	if got := CachedRef(storeDir); got != DefaultRepo+":test" {
+		t.Fatalf("cachedRef = %q, want the ref the record names", got)
+	}
+	if CachedRef(storeDir) == Ref() {
+		t.Fatalf("a cache from %s counts as this hull's %s", CachedRef(storeDir), Ref())
+	}
+	if got := CachedRef(t.TempDir()); got != "" {
+		t.Fatalf("cachedRef with no record = %q, want empty", got)
+	}
+}

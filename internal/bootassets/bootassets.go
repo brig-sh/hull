@@ -67,6 +67,15 @@ const (
 	// DefaultRepo is where the published bundles live. The tag is appended per
 	// platform by Ref.
 	DefaultRepo = "ghcr.io/brig-sh/boot-assets"
+
+	// BundleVersion is the boot-assets release this hull boots. The initrd is
+	// half of a contract whose other half is in this binary: the init it
+	// starts, the root it names and the files it appends. 0.2.1 has one early
+	// init, /init, where 0.2.0 booted hull's virtiofs root through /vz-init.
+	// So hull takes the bundle built for it, by its immutable version tag,
+	// rather than whatever the moving per-platform tag points at today. Move
+	// it with go.mod's urunc, which builds the other half.
+	BundleVersion = "0.2.1"
 )
 
 // KernelName is not platform-independent. A Linux kernel is a bzImage on
@@ -108,15 +117,26 @@ func Dir(storeDir string) (string, error) {
 	return defaultDir()
 }
 
-// Ref is the registry reference for this host's bundle.
+// Ref is the registry reference for this host's bundle: BundleVersion for
+// this platform, eg. ghcr.io/brig-sh/boot-assets:0.2.1-darwin-arm64.
 //
-// HULL_BOOT_ASSETS_REF overrides it whole, which is how you pin a version
-// (…:0.2.0-darwin-arm64) or point at a staging registry.
+// HULL_BOOT_ASSETS_REF overrides it whole, which is how you try another
+// release (…:darwin-arm64 follows the newest) or point at a staging registry.
 func Ref() string {
 	if r := os.Getenv("HULL_BOOT_ASSETS_REF"); r != "" {
 		return r
 	}
-	return fmt.Sprintf("%s:%s-%s", DefaultRepo, runtime.GOOS, runtime.GOARCH)
+	return fmt.Sprintf("%s:%s-%s-%s", DefaultRepo, BundleVersion, runtime.GOOS, runtime.GOARCH)
+}
+
+// CachedRef is the reference the cached bundle was fetched from, as its
+// provenance record says, or "" when there is no record to read.
+func CachedRef(storeDir string) string {
+	p, err := Record(storeDir)
+	if err != nil {
+		return ""
+	}
+	return p.Ref
 }
 
 // Paths returns where the kernel and initrd would be, whether or not they are
@@ -161,7 +181,17 @@ func Ensure(ctx context.Context, storeDir string) (kernel, initrd string, err er
 		// the kernel that was fetched. Hash it against the record instead.
 		switch err := VerifyCached(storeDir); {
 		case err == nil:
-			return kernel, initrd, nil
+			// Intact, but intact is not enough either: a cache fetched for
+			// another hull holds another initrd. One fetched before
+			// BundleVersion moved boots this hull's command line through an
+			// init that does not read the files hull appends, and the guest
+			// comes up without its environment. Fetch the bundle this hull
+			// boots instead.
+			have := CachedRef(storeDir)
+			if have == Ref() {
+				return kernel, initrd, nil
+			}
+			log.Warnf("Cached boot assets are %s, and this hull boots %s; fetching it", have, Ref())
 		case errors.Is(err, ErrNoProvenance):
 			// A cache from a hull that predates the record. We cannot vouch for
 			// it, and silently booting it would keep the old behaviour, so the

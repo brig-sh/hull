@@ -152,15 +152,18 @@ The generic boot assets are a kernel and an initrd, published as an OCI
 artifact:
 
 ```
-ghcr.io/brig-sh/boot-assets:<os>-<arch>
+ghcr.io/brig-sh/boot-assets:<version>-<os>-<arch>
 ```
 
-On an Apple Silicon Mac that resolves to
-`ghcr.io/brig-sh/boot-assets:darwin-arm64`, and on Linux to `linux-amd64` or
-`linux-arm64`, by the host's architecture. That tag moves with every publish.
-To pin one, set `HULL_BOOT_ASSETS_REF` to the immutable
-`ghcr.io/brig-sh/boot-assets:<version>-<os>-<arch>`, or pass it to
-`hull assets pull REF`. The bundles are built and signed by
+hull takes the release it was built for, its `BundleVersion`, by that
+immutable tag: on an Apple Silicon Mac
+`ghcr.io/brig-sh/boot-assets:0.2.1-darwin-arm64`, and on Linux `0.2.1-linux-amd64`
+or `0.2.1-linux-arm64`, by the host's architecture. The initrd and hull are
+two halves of one contract (the init hull starts, the root it names, the files
+it appends), so a hull never takes a newer release on its own. A cache fetched
+from another reference is fetched again. `HULL_BOOT_ASSETS_REF` overrides the
+reference: `ghcr.io/brig-sh/boot-assets:<os>-<arch>` follows the newest
+release, or pass a reference to `hull assets pull REF`. The bundles are built and signed by
 [brig-sh/boot-assets](https://github.com/brig-sh/boot-assets). The repository
 is public and the pull is anonymous.
 
@@ -184,7 +187,9 @@ release, replace them once:
 
 ```bash
 hull assets pull --force
-``` Linux has no store, so there they live where brig keeps
+```
+
+Linux has no store, so there they live where brig keeps
 them, `~/.local/share/brig/assets`; see
 [Building on Linux](build.md#building-on-linux).
 

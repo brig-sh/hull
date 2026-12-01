@@ -72,11 +72,12 @@ func TestDirFallsBackToBrigOverride(t *testing.T) {
 }
 
 // The platform lives in the tag, not in an index, so the default reference has
-// to name this host exactly.
+// to name this host exactly, and the release this hull boots: the immutable
+// version tag, never the moving one.
 func TestRefNamesTheHostPlatform(t *testing.T) {
 	t.Setenv("HULL_BOOT_ASSETS_REF", "")
 	got := Ref()
-	want := DefaultRepo + ":" + runtime.GOOS + "-" + runtime.GOARCH
+	want := DefaultRepo + ":" + BundleVersion + "-" + runtime.GOOS + "-" + runtime.GOARCH
 	if got != want {
 		t.Fatalf("Ref() = %q, want %q", got, want)
 	}
