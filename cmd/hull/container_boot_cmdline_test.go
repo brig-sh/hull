@@ -28,7 +28,7 @@ func TestContainerBootCmdline(t *testing.T) {
 		hypervisors.VzVmm:  {"console=hvc0", "8250.nr_uarts=0"},
 	}
 	for _, vmm := range []hypervisors.VmmType{hypervisors.HviVmm, hypervisors.VzVmm} {
-		block, err := containerBootCmdline(vmm, true, unikernels.LinuxNet{DHCP: true}, cmd)
+		block, err := containerBootCmdline(vmm, true, unikernels.LinuxNet{DHCP: true}, "", cmd)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -37,7 +37,7 @@ func TestContainerBootCmdline(t *testing.T) {
 				t.Errorf("%s block cmdline %q lacks %q", vmm, block, want)
 			}
 		}
-		shared, err := containerBootCmdline(vmm, false, unikernels.LinuxNet{}, cmd)
+		shared, err := containerBootCmdline(vmm, false, unikernels.LinuxNet{}, "", cmd)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -48,7 +48,7 @@ func TestContainerBootCmdline(t *testing.T) {
 		// `hull run` with a network passes it.
 		static, err := containerBootCmdline(vmm, false, unikernels.LinuxNet{
 			Address: "10.87.0.2", Gateway: "10.87.0.1", Mask: "255.255.255.0", DNS: "10.87.0.1",
-		}, cmd)
+		}, "", cmd)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -73,6 +73,38 @@ func TestContainerBootCmdline(t *testing.T) {
 			vz := vmm == hypervisors.VzVmm
 			if vz != hasParam(c, "URUNIT_POWEROFF=1") || vz == hasParam(c, "panic=-1") {
 				t.Errorf("%s cmdline %q: want URUNIT_POWEROFF=1 and no panic=-1 on vz only", vmm, c)
+			}
+		}
+	}
+}
+
+// --hostname reaches the guest on hvi and vz through the static ip= of the
+// line urunc builds. Without it the guest stays urunc.
+func TestContainerBootCmdlineHostname(t *testing.T) {
+	static := unikernels.LinuxNet{Address: "10.87.0.2", Gateway: "10.87.0.1", Mask: "255.255.255.0", DNS: "10.87.0.1"}
+	cmd := []string{"/bin/sh"}
+	for _, vmm := range []hypervisors.VmmType{hypervisors.HviVmm, hypervisors.VzVmm} {
+		for _, tc := range []struct {
+			hostname, want string
+		}{
+			{"claude-tassos-1a2b3c4d", "claude-tassos-1a2b3c4d"},
+			{"", "urunc"},
+			{"a.b", "urunc"},
+			{"a:b", "urunc"},
+			// urunc's own check takes these; hull's does not.
+			{"-box", "urunc"},
+			{strings.Repeat("a", 64), "urunc"},
+		} {
+			line, err := containerBootCmdline(vmm, false, static, tc.hostname, cmd)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ip := "ip=10.87.0.2::10.87.0.1:255.255.255.0:" + tc.want + ":eth0:off:10.87.0.1"
+			if !hasParam(line, ip) {
+				t.Errorf("%s cmdline for hostname %q is %q, want %q", vmm, tc.hostname, line, ip)
+			}
+			if got := kernelIPArg(static, tc.hostname); got != " "+ip {
+				t.Errorf("kernelIPArg(static, %q) = %q, want %q", tc.hostname, got, " "+ip)
 			}
 		}
 	}
