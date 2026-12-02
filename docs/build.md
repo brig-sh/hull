@@ -21,7 +21,7 @@ start a VM.
   `hull run`, `hull stop` and `hull version` so far;
   see
   [Building on Linux](#building-on-linux).
-- **Go** 1.26 or later. `go.mod` declares 1.26.4.
+- **Go** 1.26.11 or later, the version `go.mod` declares.
 - **Xcode command line tools**, which supply Swift. `vz-runner` declares
   `swift-tools-version:5.9` and a macOS 14 deployment target.
 - **cosign** v3 or later (`brew install cosign`), which verifies the hvi
@@ -917,7 +917,7 @@ rather than a directory, which the toolchain does not read as a repository, so
 it embeds no VCS data at all and the binary says:
 
 ```
-hull dev (go1.26.5, darwin/arm64)
+hull dev (go1.26.11, darwin/arm64)
 ```
 
 `make` passes git's own commit, time, nearest tag and modified flag for that
@@ -985,7 +985,7 @@ For local development against a live checkout, use an uncommitted `go.work`,
 which is gitignored, rather than editing `go.mod`:
 
 ```
-go 1.26.4
+go 1.26.11
 
 use (
 	.

@@ -1,6 +1,6 @@
 module github.com/brig-sh/hull/internal/urunckeys
 
-go 1.26.8
+go 1.26.11
 
 // The urunc the brig-standalone-linux bundle has to ship with this hull:
 // urunc-dev/urunc@5c6bc70, which reads the gateway's annotations, a child

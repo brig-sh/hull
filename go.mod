@@ -1,6 +1,6 @@
 module github.com/brig-sh/hull
 
-go 1.26.8
+go 1.26.11
 
 godebug multipathtcp=0
 
