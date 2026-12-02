@@ -75,7 +75,7 @@ const (
 	// So hull takes the bundle built for it, by its immutable version tag,
 	// rather than whatever the moving per-platform tag points at today. Move
 	// it with go.mod's urunc, which builds the other half.
-	BundleVersion = "0.2.1"
+	BundleVersion = "0.2.2"
 )
 
 // KernelName is not platform-independent. A Linux kernel is a bzImage on
@@ -118,7 +118,7 @@ func Dir(storeDir string) (string, error) {
 }
 
 // Ref is the registry reference for this host's bundle: BundleVersion for
-// this platform, eg. ghcr.io/brig-sh/boot-assets:0.2.1-darwin-arm64.
+// this platform, eg. ghcr.io/brig-sh/boot-assets:0.2.2-darwin-arm64.
 //
 // HULL_BOOT_ASSETS_REF overrides it whole, which is how you try another
 // release (…:darwin-arm64 follows the newest) or point at a staging registry.
