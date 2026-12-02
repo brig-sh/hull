@@ -1,6 +1,6 @@
 module github.com/brig-sh/hull/internal/urunckeys
 
-go 1.26.8
+go 1.26.11
 
 // The urunc the brig-standalone-linux bundle has to ship with this hull:
 // the brig branch of NOFireAI/urunc_fork at 4b4e8a7, which keeps the module
