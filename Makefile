@@ -214,6 +214,9 @@ app: urunc_macos vz_runner fetch_hvi
 ## dmg_image Build and sign the drag-to-Applications installer image (no
 ##     notarization) — the shared step for local dmg and CI. Needs create-dmg.
 .PHONY: dmg_image
+# create-dmg retries a "Resource busy" detach with backoff doubling from 2 s.
+# Its default of 5 tries, about a minute, ran out on a release runner while
+# something still held the fresh volume; 8 tries wait up to about 8.5 min.
 dmg_image: app
 	rm -rf $(BUILD_DIR)/dmg-stage $(DMG)
 	mkdir -p $(BUILD_DIR)/dmg-stage
@@ -228,6 +231,7 @@ dmg_image: app
 		--hide-extension "hull.app" \
 		--app-drop-link 480 280 \
 		--no-internet-enable \
+		--hdiutil-retries 8 \
 		$(DMG) $(BUILD_DIR)/dmg-stage/
 	codesign --force --sign "$(CODESIGN_IDENTITY)" $(DMG)
 	@echo "Built + signed: $(DMG)"
