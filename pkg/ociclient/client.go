@@ -126,7 +126,13 @@ func (c *Client) PullPlatform(ctx context.Context, ref, platformStr string) (*Pu
 	if err != nil {
 		return nil, fmt.Errorf("failed to pull image %s: %w", ref, err)
 	}
+	return c.storeImage(img, ref, platformStr, indexDigest, "pull")
+}
 
+// storeImage unpacks img into the store under ref, or refreshes the metadata
+// of a complete copy already there. Pull and Load share it; verb names which
+// one in the progress line.
+func (c *Client) storeImage(img v1.Image, ref, platformStr, indexDigest, verb string) (*PullResult, error) {
 	// Get image digest
 	digest, err := img.Digest()
 	if err != nil {
@@ -259,7 +265,7 @@ func (c *Client) PullPlatform(ctx context.Context, ref, platformStr string) (*Pu
 		}
 	}()
 
-	prog := newProgress(c.Quiet, len(layers), totalSize)
+	prog := newProgress(c.Quiet, verb, len(layers), totalSize)
 	if err := UnpackLayers(layers, filepath.Join(tmpDir, "rootfs"), prog); err != nil {
 		return nil, fmt.Errorf("failed to unpack layers: %w", err)
 	}
