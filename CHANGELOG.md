@@ -7,6 +7,35 @@ release. History before v0.1.0-rc21 predates the import of this tree and
 is kept below as it was generated then; v0.1.0-rc19 and rc20 were re-cut
 imports of the same tree as rc21, and rc23 was a version bump only.
 
+## [0.3.0] - 2026-12-03
+
+### Bug Fixes
+
+- Check the host name in the initrd
+- Pass --hostname to the container boot
+
+### Build
+
+- Require Go 1.26.11
+
+### Documentation
+
+- Add 0.2.0
+
+### Features
+
+- Boot the release hull is built for
+- Boot hull's guests through /init
+- Add --hostname for the guest's host name
+- Add --env-fd to keep guest env out of hull's own environment
+
+### Miscellaneous
+
+- Move hvi to 0.1.0-rc.4
+- Move to boot-assets 0.2.2
+- Move to brig-sh/boot-assets
+- Move urunc to NOFireAI/urunc_fork
+
 ## [0.2.0] - 2026-11-19
 
 ### Bug Fixes
