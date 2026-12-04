@@ -199,6 +199,60 @@ func (s *Store) SweepStaging() ([]string, error) {
 	return removed, errors.Join(errs...)
 }
 
+// RemoveTree removes dir and its contents, relaxing read-only real
+// directories when os.RemoveAll hits a permission error. On macOS the owner
+// cannot unlink children inside 0555 directories; anchoring the relaxation in
+// the parent os.Root avoids following symlinks out of dir.
+func RemoveTree(dir string) error {
+	err := os.RemoveAll(dir)
+	if err == nil || os.IsNotExist(err) {
+		return nil
+	}
+	if !errors.Is(err, fs.ErrPermission) {
+		return err
+	}
+	clean := filepath.Clean(dir)
+	parent, rerr := os.OpenRoot(filepath.Dir(clean))
+	if rerr != nil {
+		return rerr
+	}
+	defer func() { _ = parent.Close() }()
+
+	base := filepath.Base(clean)
+	fi, lerr := parent.Lstat(base)
+	if lerr != nil {
+		if os.IsNotExist(lerr) {
+			return nil
+		}
+		return lerr
+	}
+	if !fi.Mode().IsDir() {
+		return err
+	}
+	if mode := fi.Mode().Perm(); mode|0o700 != mode {
+		if cerr := parent.Chmod(base, mode|0o700); cerr != nil {
+			return cerr
+		}
+	}
+	sub, serr := parent.OpenRoot(base)
+	if serr != nil {
+		return serr
+	}
+	_ = fs.WalkDir(sub.FS(), ".", func(rel string, d fs.DirEntry, werr error) error {
+		if werr != nil || rel == "." || !d.Type().IsDir() {
+			return nil
+		}
+		if info, ierr := d.Info(); ierr == nil {
+			_ = sub.Chmod(rel, info.Mode().Perm()|0o700)
+		} else {
+			_ = sub.Chmod(rel, 0o700)
+		}
+		return nil
+	})
+	_ = sub.Close()
+	return parent.RemoveAll(base)
+}
+
 // DirDiskUsage sums what a directory tree actually occupies, so the figure
 // printed is the space the host gets back rather than the size of the layers
 // the image was pulled from.
