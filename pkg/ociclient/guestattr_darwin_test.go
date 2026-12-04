@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"testing"
 
+	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"golang.org/x/sys/unix"
 )
 
@@ -218,5 +219,46 @@ func TestUnpackKeepsSetuidOnTheHostFile(t *testing.T) {
 		t.Fatal(err)
 	} else if st.Mode()&os.ModeSetgid == 0 {
 		t.Errorf("wall is %v on the host, want the setgid bit", st.Mode())
+	}
+}
+
+// archive.Apply creates 0555 directories from root-owned tar entries before
+// failing Lchown, and macOS setxattr requires write permission on the directory
+// itself. The second layer changes ownership to prove re-stated 0555 dirs are
+// updated rather than keeping the first layer's record.
+func TestUnpackRecordsReadOnlyDirectoryOwnership(t *testing.T) {
+	rootfs := filepath.Join(t.TempDir(), "rootfs")
+	relaxTreeForCleanup(t, rootfs)
+
+	layers := []v1.Layer{
+		&staticLayer{data: rawTarball(t,
+			tarEntry{hdr: tar.Header{Name: "testbin/", Typeflag: tar.TypeDir, Mode: 0o555, Uid: 0, Gid: 0}},
+			tarEntry{hdr: tar.Header{Name: "testbin/target", Typeflag: tar.TypeReg, Mode: 0o644, Uid: 0, Gid: 0}, body: "hello\n"},
+		).Bytes()},
+		&staticLayer{data: rawTarball(t,
+			tarEntry{hdr: tar.Header{Name: "testbin/", Typeflag: tar.TypeDir, Mode: 0o555, Uid: 1000, Gid: 1000}},
+			tarEntry{hdr: tar.Header{Name: "testbin/link", Typeflag: tar.TypeSymlink, Linkname: "target", Mode: 0o777, Uid: 0, Gid: 0}},
+		).Bytes()},
+	}
+
+	if err := UnpackLayers(layers, rootfs, nil); err != nil {
+		t.Fatalf("UnpackLayers: %v", err)
+	}
+
+	mode, uid, gid := readGuestAttr(t, filepath.Join(rootfs, "testbin"), false)
+	if uid != 1000 || gid != 1000 {
+		t.Errorf("testbin recorded as %d:%d, want 1000:1000", uid, gid)
+	}
+	if mode&0o7777 != 0o555 {
+		t.Errorf("testbin mode recorded as %o, want 555", mode&0o7777)
+	}
+	assertModeBits(t, filepath.Join(rootfs, "testbin"), 0o555)
+
+	buf := make([]byte, 12)
+	if _, err := unix.Lgetxattr(filepath.Join(rootfs, "testbin/link"), guestAttrXattr, buf); err != nil {
+		t.Fatalf("testbin/link got no recorded ownership: %v", err)
+	}
+	if linkUID := binary.LittleEndian.Uint32(buf[4:8]); linkUID != 0 {
+		t.Errorf("testbin/link recorded as uid %d, want 0", linkUID)
 	}
 }
