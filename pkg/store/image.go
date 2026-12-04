@@ -142,43 +142,91 @@ func (s *Store) displaceImage(digest, aside string) (*StagingLock, error) {
 // same digest in that window would find the image busy and fail, over a
 // directory nothing sweeps.
 func (s *Store) CommitImage(digest, stagingDir string, staging *StagingLock) error {
+	_, err := s.commitImage(digest, stagingDir, staging, false, nil)
+	return err
+}
+
+// PublishedImage returns the identity of the directory published as digest,
+// or nil when there is none. A pull reads it before it decides to unpack, and
+// hands it to CommitPulledImage.
+//
+// The identity is the device and inode number os.SameFile compares. A
+// filesystem that reuses inodes (ext4, not APFS) can hand the number to a
+// directory published after this one was removed, and the commit then takes
+// it for the image it replaces. That needs the image removed and the digest
+// published again by another pull, all while this pull unpacks.
+func (s *Store) PublishedImage(digest string) os.FileInfo {
+	if ValidateImageDigest(digest) != nil {
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	fi, err := os.Stat(s.ImageDir(digest))
+	if err != nil {
+		return nil
+	}
+	return fi
+}
+
+// CommitPulledImage is CommitImage for a pull. It reports whether this pull's
+// staging directory was published.
+//
+// A pull decides to unpack when it finds no usable image, and commits minutes
+// later. Another pull of the same digest can publish one in between. A run
+// may already be reading that image, for instance building its read-only
+// rootfs from the tree by path, and displacing it deletes the tree under that
+// run. So the image published as digest is displaced only when it is the one
+// this pull decided to replace: replaces, which is nil when there was none.
+// Any other complete image is kept, and published is false: the staging
+// directory is still the caller's, to discard.
+func (s *Store) CommitPulledImage(digest, stagingDir string, staging *StagingLock, replaces os.FileInfo) (bool, error) {
+	return s.commitImage(digest, stagingDir, staging, true, replaces)
+}
+
+// commitImage is CommitImage and CommitPulledImage. With keepOther set, it
+// keeps a complete image other than replaces.
+func (s *Store) commitImage(digest, stagingDir string, staging *StagingLock, keepOther bool, replaces os.FileInfo) (bool, error) {
 	if err := ValidateImageDigest(digest); err != nil {
-		return err
+		return false, err
 	}
 	finalDir := s.ImageDir(digest)
 	oldDir := s.displacedImageDir(digest)
-	previous, err := s.swapImage(stagingDir, finalDir, oldDir, staging)
-	if err != nil {
-		return err
+	previous, kept, err := s.swapImage(stagingDir, finalDir, oldDir, staging, keepOther, replaces)
+	if err != nil || kept {
+		return false, err
 	}
 	if previous != nil {
 		_ = RemoveTree(oldDir)
 		_ = previous.Close()
 	}
-	return nil
+	return true, nil
 }
 
-// swapImage is the locked part of CommitImage. It returns the lock on the
+// swapImage is the locked part of commitImage. It returns the lock on the
 // previous image when one was displaced to oldDir, and nil when there was
-// none.
-func (s *Store) swapImage(stagingDir, finalDir, oldDir string, staging *StagingLock) (*StagingLock, error) {
+// none. kept is true when keepOther found a complete image other than
+// replaces, and nothing was renamed.
+func (s *Store) swapImage(stagingDir, finalDir, oldDir string, staging *StagingLock, keepOther bool, replaces os.FileInfo) (*StagingLock, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	unlock, err := s.lockFile()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer unlock()
 
 	var previous *StagingLock
-	if _, err := os.Stat(finalDir); err == nil {
+	if fi, err := os.Stat(finalDir); err == nil {
+		if keepOther && (replaces == nil || !os.SameFile(fi, replaces)) && imageDirComplete(finalDir) {
+			return nil, true, nil
+		}
 		previous, err = lockDir(finalDir, false)
 		if err != nil {
-			return nil, fmt.Errorf("failed to displace the previous image: %w", err)
+			return nil, false, fmt.Errorf("failed to displace the previous image: %w", err)
 		}
 		if err := os.Rename(finalDir, oldDir); err != nil {
 			_ = previous.Close()
-			return nil, fmt.Errorf("failed to displace the previous image: %w", err)
+			return nil, false, fmt.Errorf("failed to displace the previous image: %w", err)
 		}
 	}
 	if err := os.Rename(stagingDir, finalDir); err != nil {
@@ -186,10 +234,10 @@ func (s *Store) swapImage(stagingDir, finalDir, oldDir string, staging *StagingL
 			_ = os.Rename(oldDir, finalDir) // put the usable image back
 			_ = previous.Close()
 		}
-		return nil, fmt.Errorf("failed to commit image: %w", err)
+		return nil, false, fmt.Errorf("failed to commit image: %w", err)
 	}
 	_ = staging.Close()
-	return previous, nil
+	return previous, false, nil
 }
 
 // StagingDirs lists the pull staging directories in images/.

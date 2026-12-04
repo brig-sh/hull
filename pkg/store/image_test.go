@@ -476,6 +476,113 @@ func TestDisplacedImageRemovalHoldsOnlyDirectoryLock(t *testing.T) {
 	}
 }
 
+// A pull displaces only the image it decided to replace. A complete image
+// another pull published since then is kept, with the staging directory left
+// for the caller to discard: a run may already be building its read-only
+// rootfs from that tree.
+func TestCommitPulledImageDisplacesOnlyWhatThePullReplaces(t *testing.T) {
+	sentinelAt := func(s *Store) string { return filepath.Join(s.ImageDir(testDigest), ".sentinel") }
+	plantSentinel := func(t *testing.T, s *Store) {
+		t.Helper()
+		if err := os.WriteFile(sentinelAt(s), []byte("in use"), 0o600); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+	}
+
+	t.Run("published since the pull started", func(t *testing.T) {
+		s := newTestStore(t)
+		replaces := s.PublishedImage(testDigest)
+		if replaces != nil {
+			t.Fatal("precondition: an empty store has a published image")
+		}
+		seedImage(t, s, testDigest, &ImageMetadata{Ref: "example.com/img:tag"})
+		plantSentinel(t, s)
+		staging := plantStaging(t, s, testDigest+".tmp-1")
+		published, err := s.CommitPulledImage(testDigest, staging, holdStaging(t, staging), replaces)
+		if err != nil {
+			t.Fatalf("CommitPulledImage: %v", err)
+		}
+		if published {
+			t.Error("the commit reported its staging directory published over another pull's image")
+		}
+		if _, err := os.Stat(sentinelAt(s)); err != nil {
+			t.Errorf("the commit displaced an image another pull published: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(staging, "rootfs", "layer")); err != nil {
+			t.Errorf("the staging directory is not left to the caller: %v", err)
+		}
+	})
+
+	t.Run("the image the pull replaces", func(t *testing.T) {
+		s := newTestStore(t)
+		seedImage(t, s, testDigest, &ImageMetadata{Ref: "example.com/img:tag"})
+		plantSentinel(t, s)
+		replaces := s.PublishedImage(testDigest)
+		staging := plantStaging(t, s, testDigest+".tmp-1")
+		published, err := s.CommitPulledImage(testDigest, staging, holdStaging(t, staging), replaces)
+		if err != nil || !published {
+			t.Fatalf("CommitPulledImage = %v, %v; want true, nil", published, err)
+		}
+		if _, err := os.Stat(sentinelAt(s)); !os.IsNotExist(err) {
+			t.Errorf("the image the pull replaces is still published: %v", err)
+		}
+	})
+
+	// Two pulls both set out to repair the same damaged image. The first to
+	// commit displaces it, and a run starts on its tree; the second must not
+	// take that tree for the image it meant to replace.
+	t.Run("replaced by another pull since the pull started", func(t *testing.T) {
+		s := newTestStore(t)
+		seedImage(t, s, testDigest, &ImageMetadata{Ref: "example.com/img:tag"})
+		replaces := s.PublishedImage(testDigest)
+		if replaces == nil {
+			t.Fatal("precondition: the seeded image is not published")
+		}
+
+		// Planted while the first image is still there, so the two cannot
+		// share an inode.
+		other := plantStaging(t, s, testDigest+".tmp-2")
+		if err := WriteImageMetadata(other, &ImageMetadata{Ref: "example.com/img:tag", Digest: testDigest, PulledAt: time.Now()}); err != nil {
+			t.Fatalf("WriteImageMetadata: %v", err)
+		}
+		if err := WriteUnpackSchema(other); err != nil {
+			t.Fatalf("WriteUnpackSchema: %v", err)
+		}
+		if err := s.CommitImage(testDigest, other, holdStaging(t, other)); err != nil {
+			t.Fatalf("CommitImage: %v", err)
+		}
+		plantSentinel(t, s)
+
+		staging := plantStaging(t, s, testDigest+".tmp-1")
+		published, err := s.CommitPulledImage(testDigest, staging, holdStaging(t, staging), replaces)
+		if err != nil {
+			t.Fatalf("CommitPulledImage: %v", err)
+		}
+		if published {
+			t.Error("the commit reported its staging directory published over another pull's repair")
+		}
+		if _, err := os.Stat(sentinelAt(s)); err != nil {
+			t.Errorf("the commit displaced the image another pull published: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(staging, "rootfs", "layer")); err != nil {
+			t.Errorf("the staging directory is not left to the caller: %v", err)
+		}
+	})
+
+	t.Run("an incomplete image", func(t *testing.T) {
+		s := newTestStore(t)
+		saveTestImage(t, s, "example.com/img:tag") // image.json, no rootfs
+		staging := plantStaging(t, s, testDigest+".tmp-1")
+		published, err := s.CommitPulledImage(testDigest, staging, holdStaging(t, staging), nil)
+		if err != nil || !published {
+			t.Fatalf("CommitPulledImage = %v, %v; want true, nil", published, err)
+		}
+		if _, err := os.Stat(filepath.Join(s.ImageDir(testDigest), "rootfs", "layer")); err != nil {
+			t.Errorf("the staging directory did not replace an incomplete image: %v", err)
+		}
+	})
+}
+
 func TestConcurrentCommitsInOneProcess(t *testing.T) {
 	s := newTestStore(t)
 	saveTestImage(t, s, "example.com/img:tag")
