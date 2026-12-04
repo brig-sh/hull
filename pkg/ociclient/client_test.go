@@ -542,6 +542,80 @@ func TestPullKeepsAnImageAnInstanceStartedOnDuringThePull(t *testing.T) {
 	}
 }
 
+// Two pulls that found no image both unpack it, and the second commit used to
+// displace the image the first had published. A run reading that tree, such
+// as a Mac run building its read-only rootfs from it with mke2fs, lost it
+// mid-build. The second pull must keep the published image.
+func TestPullKeepsTheImageAnotherPullPublishedDuringIt(t *testing.T) {
+	c, s := newClient(t)
+	var digest atomic.Pointer[string]
+	var published atomic.Bool
+	ref := testRegistryWithBlobHook(t, "hello from the test layer", func() {
+		d := digest.Load()
+		if d == nil || published.Swap(true) {
+			return
+		}
+		// Another process's pull of the same image commits now, with its
+		// own staging directory, and a run starts reading the tree.
+		other := filepath.Join(s.RootDir(), "images", *d+".tmp-1")
+		held, err := store.CreateStaging(other)
+		if err != nil {
+			t.Errorf("CreateStaging: %v", err)
+			return
+		}
+		if err := os.MkdirAll(filepath.Join(other, "rootfs"), 0o755); err != nil {
+			t.Errorf("MkdirAll: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(other, "rootfs", testFileName), []byte("x"), 0o644); err != nil {
+			t.Errorf("WriteFile: %v", err)
+		}
+		if err := store.WriteImageMetadata(other, &store.ImageMetadata{Ref: "other", Digest: *d, PulledAt: time.Now()}); err != nil {
+			t.Errorf("WriteImageMetadata: %v", err)
+		}
+		if err := store.WriteUnpackSchema(other); err != nil {
+			t.Errorf("WriteUnpackSchema: %v", err)
+		}
+		if err := store.WriteRootfsEntries(other); err != nil {
+			t.Errorf("WriteRootfsEntries: %v", err)
+		}
+		if err := s.CommitImage(*d, other, held); err != nil {
+			t.Errorf("CommitImage: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(s.ImageDir(*d), ".sentinel"), []byte("in use"), 0o600); err != nil {
+			t.Errorf("WriteFile: %v", err)
+		}
+	})
+
+	first, err := c.Pull(context.Background(), ref)
+	if err != nil {
+		t.Fatalf("first Pull: %v", err)
+	}
+	if err := s.DeleteImage(first.Digest); err != nil {
+		t.Fatalf("DeleteImage: %v", err)
+	}
+	digest.Store(&first.Digest)
+
+	if _, err := c.Pull(context.Background(), ref); err != nil {
+		t.Fatalf("second Pull: %v", err)
+	}
+	if !published.Load() {
+		t.Fatal("precondition: no other pull published the image during this one")
+	}
+	if _, err := os.Stat(filepath.Join(s.ImageDir(first.Digest), ".sentinel")); err != nil {
+		t.Errorf("the pull displaced the image another pull published during it: %v", err)
+	}
+	if !s.ImageComplete(first.Digest) {
+		t.Error("the kept image is not complete")
+	}
+	staging, err := s.StagingDirs()
+	if err != nil {
+		t.Fatalf("StagingDirs: %v", err)
+	}
+	if len(staging) != 0 {
+		t.Errorf("the pull left %v behind", staging)
+	}
+}
+
 // The cache can call an image incomplete while a guest is running on it: a
 // hull with a bumped unpack schema reads the old rootfs as a miss, and the
 // instance booted before the upgrade has that very directory shared in.
