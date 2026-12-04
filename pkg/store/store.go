@@ -301,8 +301,12 @@ func isStagingDir(name string) bool {
 func (s *Store) ImageComplete(digest string) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return imageDirComplete(filepath.Join(s.rootDir, "images", digest))
+}
 
-	imageDir := filepath.Join(s.rootDir, "images", digest)
+// imageDirComplete is ImageComplete for a caller that already holds the store
+// mutex.
+func imageDirComplete(imageDir string) bool {
 	if _, err := os.Stat(filepath.Join(imageDir, "image.json")); err != nil {
 		return false
 	}

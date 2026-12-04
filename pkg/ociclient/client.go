@@ -188,6 +188,11 @@ func (c *Client) PullPlatform(ctx context.Context, ref, platformStr string) (*Pu
 	// into its guest, and displacing the directory would pull the root
 	// filesystem out from under it; rmi and prune refuse the same way. The
 	// damaged image is served as is, with the way out in the warning.
+	//
+	// What is published now is what this pull replaces if it unpacks. Read
+	// before the check, so the commit can tell it from an image another pull
+	// publishes in the meantime: see store.CommitPulledImage.
+	replaces := c.store.PublishedImage(digestStr)
 	if c.store.ImageComplete(digestStr) {
 		damaged := c.store.VerifyImage(digestStr)
 		if damaged != nil {
@@ -308,10 +313,19 @@ func (c *Client) PullPlatform(ctx context.Context, ref, platformStr string) (*Pu
 		// Publish by swapping directories, under the store lock; see
 		// CommitImage for why neither half is optional, and why it takes
 		// the staging lock to release it itself.
-		if err := c.store.CommitImage(digestStr, tmpDir, staging); err != nil {
+		published, err = c.store.CommitPulledImage(digestStr, tmpDir, staging, replaces)
+		if err != nil {
 			return nil, err
 		}
-		published = true
+		if !published {
+			// Another pull published this digest while this one unpacked, and a
+			// run may be reading it already. This copy goes with the staging
+			// directory; the metadata records what this pull resolved.
+			log.Debugf("image %s was published by another pull, keeping it", digestStr)
+			if _, err := c.store.SaveImage(digestStr, metadata); err != nil {
+				return nil, fmt.Errorf("failed to refresh image metadata: %w", err)
+			}
+		}
 	}
 
 	// Get available platforms
