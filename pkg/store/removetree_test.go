@@ -92,3 +92,73 @@ func TestSweepRemovesReadOnlyLeftovers(t *testing.T) {
 		t.Errorf("SweepStaging removed %v, want the one leftover", removed)
 	}
 }
+
+// DeleteInstance must remove a bundle that holds a clone of an image rootfs,
+// read-only directories included, as an APFS clone made with cp -a does.
+func TestDeleteInstanceRemovesReadOnlyDirectories(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	s, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := s.CreateInstance("inst")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(dir, "bundle", "rootfs", "usr", "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "ls"), []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(bin, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteInstance("inst"); err != nil {
+		t.Fatalf("DeleteInstance: %v", err)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Errorf("%s survived DeleteInstance (stat: %v)", dir, err)
+	}
+}
+
+// RemoveTree must never walk through a symlink: a bundle's rootfs can be a
+// link to the image, and opening up its directories would change the image.
+func TestRemoveTreeDoesNotFollowASymlink(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	base := t.TempDir()
+	target := filepath.Join(base, "image", "usr", "bin")
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(target, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(target, 0o755) })
+	parent := filepath.Join(base, "bundle")
+	if err := os.Mkdir(parent, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(parent, "rootfs")
+	if err := os.Symlink(filepath.Join(base, "image"), link); err != nil {
+		t.Fatal(err)
+	}
+	// A read-only parent makes the first removal fail with a permission error.
+	if err := os.Chmod(parent, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(parent, 0o755) })
+	_ = RemoveTree(link)
+	fi, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fi.Mode().Perm(); got != 0o555 {
+		t.Errorf("RemoveTree changed the mode of a directory behind a symlink to %o", got)
+	}
+}

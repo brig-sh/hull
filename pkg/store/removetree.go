@@ -41,6 +41,11 @@ func RemoveTree(path string) error {
 	if err == nil || !errors.Is(err, fs.ErrPermission) {
 		return err
 	}
+	// Only a real directory is walked. A symlink, such as a bundle's rootfs
+	// link to an image, would have os.OpenRoot open what it points at.
+	if fi, lerr := os.Lstat(path); lerr != nil || !fi.IsDir() {
+		return err
+	}
 	// The parent of path must be writable to remove path itself; that is
 	// the store's own directory, and not something an image decides.
 	root, openErr := os.OpenRoot(path)
