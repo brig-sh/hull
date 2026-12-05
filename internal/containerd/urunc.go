@@ -32,7 +32,7 @@ const RuntimeName = "io.containerd.urunc.v2"
 const uruncPrefix = "com.urunc.unikernel."
 
 // uruncKeys is every annotation the urunc of the brig-standalone-linux bundle
-// reads, at NOFireAI/urunc_fork@4b4e8a7 (pkg/unikontainers/annotations.go).
+// reads, at NOFireAI/urunc_fork@ce4d453 (pkg/unikontainers/annotations.go).
 //
 // urunc's containerd shim copies each com.urunc.unikernel.* key of the
 // image's manifest annotations and of the container's labels into the
@@ -136,7 +136,7 @@ func UruncAnnotations(explicit, image map[string]string) map[string]string {
 	return out
 }
 
-// Monitors are the monitors urunc boots a guest on, at NOFireAI/urunc_fork@4b4e8a7
+// Monitors are the monitors urunc boots a guest on, at NOFireAI/urunc_fork@ce4d453
 // (supportedGuestMonitorPairs in pkg/unikontainers/annotations.go), the urunc
 // of the brig-standalone-linux bundle. urunc refuses any
 // other only when the task is created. hvi is new there: the urunc of an
@@ -163,7 +163,7 @@ func checkCRIKeys(annotations map[string]string) error {
 
 // sharedFSMonitors are the monitors urunc shares a host directory with a
 // guest on, over virtio-fs or 9p (SupportsSharedfs in
-// pkg/unikontainers/hypervisors at NOFireAI/urunc_fork@4b4e8a7).
+// pkg/unikontainers/hypervisors at NOFireAI/urunc_fork@ce4d453).
 var sharedFSMonitors = map[string]bool{"cloud-hypervisor": true, "hvi": true, "qemu": true}
 
 // CheckShares refuses bind mounts of directories, a run's shares, that urunc
