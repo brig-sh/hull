@@ -907,3 +907,40 @@ func TestExtractTarRefusesEmptyWhiteoutName(t *testing.T) {
 		})
 	}
 }
+
+// archive.Apply never creates hard links: refuseUnroutedTypes drops them, and
+// only the manual pass applies them. Off macOS that pass used to run only
+// after a chown failure, so a layer archive.Apply got through -- any layer
+// pulled as root on Linux, or one of hard links alone -- lost its links. The
+// entries here are owned by the caller, so no chown fails on any host.
+func TestUnpackLayersAppliesHardLinksArchiveApplyDrops(t *testing.T) {
+	rootfs := filepath.Join(t.TempDir(), "rootfs")
+	uid, gid := os.Getuid(), os.Getgid()
+	layers := []v1.Layer{
+		&staticLayer{data: rawTarball(t,
+			tarEntry{hdr: tar.Header{Name: "bin/", Typeflag: tar.TypeDir, Mode: 0o755, Uid: uid, Gid: gid}},
+			tarEntry{hdr: tar.Header{Name: "bin/tool", Typeflag: tar.TypeReg, Mode: 0o755, Uid: uid, Gid: gid}, body: "tool\n"},
+			tarEntry{hdr: tar.Header{Name: "bin/same-layer", Typeflag: tar.TypeLink, Linkname: "bin/tool", Uid: uid, Gid: gid}},
+		).Bytes()},
+		&staticLayer{data: rawTarball(t,
+			tarEntry{hdr: tar.Header{Name: "bin/next-layer", Typeflag: tar.TypeLink, Linkname: "bin/tool", Uid: uid, Gid: gid}},
+		).Bytes()},
+	}
+	if err := UnpackLayers(layers, rootfs, nil); err != nil {
+		t.Fatalf("UnpackLayers: %v", err)
+	}
+	src, err := os.Lstat(filepath.Join(rootfs, "bin/tool"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"bin/same-layer", "bin/next-layer"} {
+		dst, err := os.Lstat(filepath.Join(rootfs, name))
+		if err != nil {
+			t.Errorf("%s was not created: %v", name, err)
+			continue
+		}
+		if !os.SameFile(src, dst) {
+			t.Errorf("%s does not share an inode with bin/tool", name)
+		}
+	}
+}

@@ -219,7 +219,15 @@ func unpackLayer(layer v1.Layer, rootfsDir string, index int, p *Progress) error
 	log.Debugf("Unpacking layer %d to %s", index, rootfsDir)
 
 	ctx := context.Background()
-	_, err = archive.Apply(ctx, rootfsDir, src, archive.WithFilter(refuseUnroutedTypes))
+	// Whether the filter dropped an entry, which only the manual pass applies.
+	var refused bool
+	_, err = archive.Apply(ctx, rootfsDir, src, archive.WithFilter(func(h *tar.Header) (bool, error) {
+		keep, ferr := refuseUnroutedTypes(h)
+		if !keep {
+			refused = true
+		}
+		return keep, ferr
+	}))
 
 	// Checked before the taxonomy below, and on its own terms: a bomb that
 	// happens to surface through a chown failure must not be classified as the
@@ -260,9 +268,23 @@ func unpackLayer(layer v1.Layer, rootfsDir string, index int, p *Progress) error
 	// therefore runs even when archive.Apply got all the way through, rather
 	// than only when it tripped over a chown it was never going to be allowed
 	// to make.
+	//
+	// Elsewhere, a complete apply still leaves out the hard links the filter
+	// dropped. A Linux pull as root never trips over a chown, and neither does
+	// a layer whose only entries were filtered, so the links would be lost.
+	// The manual pass then applies only the filtered entries. Re-extracting
+	// the files would replace what archive.Apply chowned with files owned by
+	// whoever ran hull.
+	var only func(*tar.Header) bool
 	if !permissionErr && !recordsOwnership {
-		log.Debugf("Layer %d unpacked successfully", index)
-		return nil
+		if !refused {
+			log.Debugf("Layer %d unpacked successfully", index)
+			return nil
+		}
+		only = func(h *tar.Header) bool {
+			keep, _ := refuseUnroutedTypes(h)
+			return !keep
+		}
 	}
 
 	rc2, rerr := layer.Uncompressed()
@@ -279,7 +301,7 @@ func unpackLayer(layer v1.Layer, rootfsDir string, index int, p *Progress) error
 	if permissionErr {
 		second = &progressReader{r: rc2, p: p}
 	}
-	if err := extractTarIgnoreChown(second, rootfsDir); err != nil {
+	if err := extractTar(second, rootfsDir, only); err != nil {
 		return fmt.Errorf("failed to extract layer with fallback: %w", err)
 	}
 
@@ -641,6 +663,12 @@ var (
 // leave a rootfs that is missing exactly the files an attacker chose, and say
 // nothing about it.
 func extractTarIgnoreChown(r io.Reader, rootfsDir string) error {
+	return extractTar(r, rootfsDir, nil)
+}
+
+// extractTar is extractTarIgnoreChown limited to the entries only accepts, or
+// every entry when only is nil.
+func extractTar(r io.Reader, rootfsDir string, only func(*tar.Header) bool) error {
 	root, err := os.OpenRoot(rootfsDir)
 	if err != nil {
 		return fmt.Errorf("failed to open rootfs %s: %w", rootfsDir, err)
@@ -669,6 +697,9 @@ func extractTarIgnoreChown(r io.Reader, rootfsDir string) error {
 		if entries > layerEntryCap {
 			return fmt.Errorf("layer has more than %d entries: refusing to extract %s",
 				layerEntryCap, header.Name)
+		}
+		if only != nil && !only(header) {
+			continue
 		}
 
 		// The entry's path relative to the rootfs root. Every os.Root call
