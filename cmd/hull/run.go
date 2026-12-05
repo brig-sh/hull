@@ -275,7 +275,7 @@ func runInstance(ctx context.Context, cmd *cli.Command) error {
 	instanceStarted := false
 	defer func() {
 		if !instanceStarted {
-			if rmErr := os.RemoveAll(instanceDir); rmErr != nil {
+			if rmErr := store.RemoveTree(instanceDir); rmErr != nil {
 				log.WithError(rmErr).Warnf("failed to clean up instance dir %s", instanceDir)
 			}
 		}
@@ -1851,7 +1851,7 @@ func cloneRootfsAPFS(ctx context.Context, source, rootfsLink string) error {
 
 	cpCmd := exec.CommandContext(ctx, "/bin/cp", "-c", "-a", source, staging)
 	if out, err := cpCmd.CombinedOutput(); err != nil {
-		_ = os.RemoveAll(staging)
+		_ = store.RemoveTree(staging)
 		return fmt.Errorf("APFS clone rootfs %s: %s: %w", source, strings.TrimSpace(string(out)), err)
 	}
 	// Darwin cp documents that recursive copies split hard links, including
@@ -1859,7 +1859,7 @@ func cloneRootfsAPFS(ctx context.Context, source, rootfsLink string) error {
 	// the guest receives the original OCI filesystem semantics (and tools such
 	// as du do not count one cloned extent once per hard-link name).
 	if err := restoreClonedHardlinks(source, staging); err != nil {
-		_ = os.RemoveAll(staging)
+		_ = store.RemoveTree(staging)
 		return fmt.Errorf("restore hard links in APFS rootfs clone: %w", err)
 	}
 	// cp also drops setuid and setgid on every file it copies. Nothing notices
@@ -1867,15 +1867,15 @@ func cloneRootfsAPFS(ctx context.Context, source, rootfsLink string) error {
 	// rather than from the clone -- but a clone that is wrong only where
 	// something else happens to cover for it is a trap for the next reader.
 	if err := restoreClonedModes(staging, keepSetID); err != nil {
-		_ = os.RemoveAll(staging)
+		_ = store.RemoveTree(staging)
 		return fmt.Errorf("restore modes in APFS rootfs clone: %w", err)
 	}
 	if err := os.Remove(rootfsLink); err != nil {
-		_ = os.RemoveAll(staging)
+		_ = store.RemoveTree(staging)
 		return fmt.Errorf("replace instance rootfs symlink: %w", err)
 	}
 	if err := os.Rename(staging, rootfsLink); err != nil {
-		_ = os.RemoveAll(staging)
+		_ = store.RemoveTree(staging)
 		return fmt.Errorf("install instance APFS rootfs clone: %w", err)
 	}
 	return nil
