@@ -388,11 +388,18 @@ func fileLookup(rootfsDir, rel string, keyIdx int, key string, minFields int) []
 
 const dirModeMask = fs.ModePerm | fs.ModeSetuid | fs.ModeSetgid | fs.ModeSticky
 
-// withWritableDir temporarily adds owner write (0200) to a searchable read-only
-// directory (such as 0555 or 0500) when op hits a permission error. On macOS,
-// ownership alone does not bypass directory write bits for unprivileged
-// processes (including directory setxattr), and going through root keeps chmod
-// contained within the rootfs.
+// errDirModeRestore marks a failure to put a widened directory's mode back.
+// The operation has run by then and may well have succeeded, so a caller that
+// falls back to something else on error has to tell the two apart.
+var errDirModeRestore = errors.New("failed to restore directory mode")
+
+// withWritableDir temporarily adds owner write and search (0300) to a
+// directory that lacks either (such as 0555, 0500, 0644 or 0444) when op hits
+// a permission error. Write alone is not enough: unlinking or creating an
+// entry also resolves the name through the directory, which a 0644 or 0444
+// directory refuses. On macOS, ownership alone does not bypass directory
+// write bits for unprivileged processes (including directory setxattr), and
+// going through root keeps chmod contained within the rootfs.
 func withWritableDir(root *os.Root, dir string, op func() error) (err error) {
 	err = op()
 	if err == nil || !errors.Is(err, fs.ErrPermission) {
@@ -406,18 +413,38 @@ func withWritableDir(root *os.Root, dir string, op func() error) (err error) {
 		return err
 	}
 	restore := fi.Mode() & dirModeMask
-	if restore|0o200 == restore {
+	if restore&0o300 == 0o300 {
 		return err
 	}
-	if chErr := root.Chmod(dir, restore|0o200); chErr != nil {
+	if chErr := root.Chmod(dir, restore|0o300); chErr != nil {
 		return err
 	}
 	defer func() {
 		if chErr := root.Chmod(dir, restore); chErr != nil {
-			err = errors.Join(err, chErr)
+			err = errors.Join(err, fmt.Errorf("%w %s: %w", errDirModeRestore, dir, chErr))
 		}
 	}()
 	return op()
+}
+
+// openInWritableDir runs open under withWritableDir and returns either a file
+// or an error, never both. The retried open can succeed and the restore still
+// fail; the file is closed then rather than handed to a caller that only
+// looks at the error.
+func openInWritableDir(root *os.Root, dir string, open func() (*os.File, error)) (*os.File, error) {
+	var file *os.File
+	err := withWritableDir(root, dir, func() error {
+		var oErr error
+		file, oErr = open()
+		return oErr
+	})
+	if err != nil {
+		if file != nil {
+			_ = file.Close()
+		}
+		return nil, err
+	}
+	return file, nil
 }
 
 // removeAllInRoot deletes name inside root without following or chmodding
@@ -856,6 +883,11 @@ func extractTarIgnoreChown(r io.Reader, rootfsDir string) error {
 			if err := withWritableDir(root, filepath.Dir(name), func() error {
 				return root.Link(source, name)
 			}); err != nil {
+				if errors.Is(err, errDirModeRestore) {
+					// The link may well be in place, and the copy below
+					// would then truncate and rewrite the inode it shares.
+					return fmt.Errorf("failed to hard link %s -> %s: %w", name, source, err)
+				}
 				data, rerr := root.ReadFile(source)
 				if rerr != nil {
 					if os.IsNotExist(rerr) {
@@ -972,13 +1004,9 @@ func posixFileMode(mode int64) os.FileMode {
 // widening is not visible in the result and does not depend on the later layer
 // re-stating the directory.
 func createForWrite(root *os.Root, name string) (*os.File, error) {
-	var file *os.File
-	err := withWritableDir(root, filepath.Dir(name), func() error {
-		var cErr error
-		file, cErr = root.Create(name)
-		return cErr
+	return openInWritableDir(root, filepath.Dir(name), func() (*os.File, error) {
+		return root.Create(name)
 	})
-	return file, err
 }
 
 // rootDirNames lists a directory's entries through root, which os.ReadDir

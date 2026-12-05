@@ -16,6 +16,7 @@ package ociclient
 
 import (
 	"archive/tar"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -51,6 +52,11 @@ func TestRemoveForReplaceRestoresTheParentMode(t *testing.T) {
 		{"sticky read-only directory", 0o500 | fs.ModeSticky},
 		{"setgid read-only directory", 0o500 | fs.ModeSetgid},
 		{"setuid read-only directory", 0o500 | fs.ModeSetuid},
+		// Write without search, and neither: owner write alone leaves the
+		// entries of these unreachable, so the relaxing has to add search
+		// as well.
+		{"writable directory without search", 0o644},
+		{"read-only directory without search", 0o444},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			base := t.TempDir()
@@ -71,11 +77,9 @@ func TestRemoveForReplaceRestoresTheParentMode(t *testing.T) {
 			}
 			defer func() { _ = root.Close() }()
 
+			relaxTreeForCleanup(t, base)
 			if err := removeForReplace(root, filepath.Join("d", "f")); err != nil {
 				t.Fatalf("removeForReplace: %v", err)
-			}
-			if _, err := os.Lstat(filepath.Join(dir, "f")); !os.IsNotExist(err) {
-				t.Fatalf("the entry was not removed: %v", err)
 			}
 
 			fi, err := os.Stat(dir)
@@ -87,7 +91,61 @@ func TestRemoveForReplaceRestoresTheParentMode(t *testing.T) {
 				t.Errorf("parent is %v after the replace, want %v: the widening leaked "+
 					"into the rootfs the guest boots", got, tc.mode)
 			}
+
+			// Looked up only now: a parent without search hides the entry
+			// from the check as well.
+			if err := os.Chmod(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Lstat(filepath.Join(dir, "f")); !os.IsNotExist(err) {
+				t.Fatalf("the entry was not removed: %v", err)
+			}
 		})
+	}
+}
+
+// The retried create can succeed and the restore still fail. The caller only
+// looks at the error, so a file handed back next to one is never closed, and a
+// file that was created is reported as one that was not.
+func TestOpenInWritableDirClosesTheFileWhenTheRestoreFails(t *testing.T) {
+	base := t.TempDir()
+	relaxTreeForCleanup(t, base)
+	dir := filepath.Join(base, "d")
+	if err := os.Mkdir(dir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+
+	root, err := os.OpenRoot(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+
+	var opened *os.File
+	file, err := openInWritableDir(root, "d", func() (*os.File, error) {
+		f, cErr := root.Create(filepath.Join("d", "f"))
+		if cErr != nil {
+			return nil, cErr
+		}
+		opened = f
+		// Gone by the time the mode goes back on, so the restore fails.
+		if rErr := os.Rename(dir, filepath.Join(base, "moved")); rErr != nil {
+			t.Fatal(rErr)
+		}
+		return f, nil
+	})
+	if opened == nil {
+		t.Fatalf("the retried create never ran: %v", err)
+	}
+	if !errors.Is(err, errDirModeRestore) {
+		t.Fatalf("err = %v, want the restore failure", err)
+	}
+	if file != nil {
+		t.Errorf("got a file back next to the error")
+	}
+	if _, sErr := opened.Stat(); !errors.Is(sErr, os.ErrClosed) {
+		t.Errorf("the created file was left open: Stat = %v", sErr)
+		_ = opened.Close()
 	}
 }
 
@@ -125,6 +183,44 @@ func assertModeBits(t *testing.T, path string, want fs.FileMode) {
 	got := fi.Mode() & (fs.ModePerm | fs.ModeSetuid | fs.ModeSetgid | fs.ModeSticky)
 	if got != want {
 		t.Errorf("%s mode = %v, want %v", path, got, want)
+	}
+}
+
+// A directory can lack owner search as well as write: COPY --chmod=644 on a
+// directory produces one. Rewriting and adding files inside it from a later
+// layer worked while the relaxing added 0300, and has to keep working, with
+// the image's mode back on the directory afterwards.
+func TestUnpackLayersIntoDirectoryWithoutSearch(t *testing.T) {
+	for _, mode := range []int64{0o644, 0o600, 0o444} {
+		t.Run(fs.FileMode(mode).String(), func(t *testing.T) {
+			rootfs := filepath.Join(t.TempDir(), "rootfs")
+			relaxTreeForCleanup(t, rootfs)
+
+			layers := []v1.Layer{
+				&staticLayer{data: rawTarball(t,
+					tarEntry{hdr: tar.Header{Name: "app/", Typeflag: tar.TypeDir, Mode: mode}},
+					tarEntry{hdr: tar.Header{Name: "app/old", Typeflag: tar.TypeReg, Mode: 0o644}, body: "old\n"},
+				).Bytes()},
+				&staticLayer{data: rawTarball(t,
+					tarEntry{hdr: tar.Header{Name: "app/old", Typeflag: tar.TypeReg, Mode: 0o644}, body: "rewritten\n"},
+					tarEntry{hdr: tar.Header{Name: "app/new", Typeflag: tar.TypeReg, Mode: 0o644}, body: "new\n"},
+				).Bytes()},
+			}
+			if err := UnpackLayers(layers, rootfs, nil); err != nil {
+				t.Fatalf("UnpackLayers: %v", err)
+			}
+
+			app := filepath.Join(rootfs, "app")
+			assertModeBits(t, app, fs.FileMode(mode))
+			if err := os.Chmod(app, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			for name, want := range map[string]string{"old": "rewritten\n", "new": "new\n"} {
+				if got, err := os.ReadFile(filepath.Join(app, name)); err != nil || string(got) != want {
+					t.Errorf("app/%s = %q, %v; want %q", name, got, err, want)
+				}
+			}
+		})
 	}
 }
 
