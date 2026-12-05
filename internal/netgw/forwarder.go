@@ -182,19 +182,22 @@ func tcpForwarder(s *stack.Stack, policy *Policy, divs *diverts, gateway tcpip.A
 // never sees.
 func udpForwarder(s *stack.Stack, policy *Policy, divs *diverts, gateway tcpip.Address, dial dialFunc, rejects *rejectLog) *udp.Forwarder {
 	linkLocal := linkLocal()
-	return udp.NewForwarder(s, func(r *udp.ForwarderRequest) {
+	return udp.NewForwarder(s, func(r *udp.ForwarderRequest) bool {
+		// Every datagram is consumed, as before the handler returned a
+		// verdict: a denied or dropped one is dropped silently, with no ICMP
+		// port unreachable for the guest.
 		dst, port := r.ID().LocalAddress, r.ID().LocalPort
 		guest := r.ID().RemoteAddress
 
 		if linkLocal.Contains(dst) || dst == header.IPv4Broadcast {
-			return
+			return true
 		}
 		if divs.match(toNetip(dst), port) != nil || dst == gateway {
-			return
+			return true
 		}
 		if !policy.AllowsConnection(toNetip(guest), toNetip(dst)) {
 			rejects.report("udp", toNetip(guest), toNetip(dst), port)
-			return
+			return true
 		}
 
 		var wq waiter.Queue
@@ -205,10 +208,10 @@ func udpForwarder(s *stack.Stack, policy *Policy, divs *diverts, gateway tcpip.A
 			} else {
 				log.Errorf("r.CreateEndpoint() = %v", udpErr)
 			}
-			return
+			return true
 		}
 
-		p, _ := forwarder.NewUDPProxy(&autoStoppingListener{underlying: gonet.NewUDPConn(&wq, ep)}, func() (net.Conn, error) {
+		p, _ := forwarder.NewUDPProxy(&autoStoppingListener{underlying: gonet.NewUDPConn(&wq, ep)}, func(net.Addr) (net.Conn, error) {
 			return dial("udp", net.JoinHostPort(dst.String(), strconv.Itoa(int(port))))
 		})
 		go func() {
@@ -217,6 +220,7 @@ func udpForwarder(s *stack.Stack, policy *Policy, divs *diverts, gateway tcpip.A
 			// forwarder request arrives.
 			ep.Close()
 		}()
+		return true
 	})
 }
 

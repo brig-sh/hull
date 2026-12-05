@@ -112,8 +112,13 @@ func New(cfg Config) (*Network, error) {
 		return nil, errors.New("mtu is out of range")
 	}
 
-	ipPool := tap.NewIPPool(subnet)
-	ipPool.Reserve(net.ParseIP(cfg.GatewayIP), cfg.GatewayMacAddress)
+	ipPool, err := tap.NewIPPool(subnet.String())
+	if err != nil {
+		return nil, fmt.Errorf("cannot create the address pool: %w", err)
+	}
+	if err := ipPool.Reserve(cfg.GatewayIP, cfg.GatewayMacAddress); err != nil {
+		return nil, fmt.Errorf("cannot reserve the gateway address: %w", err)
+	}
 
 	endpoint, err := tap.NewLinkEndpoint(cfg.Debug, uint32(cfg.MTU), cfg.GatewayMacAddress, cfg.GatewayIP, nil)
 	if err != nil {
@@ -292,6 +297,7 @@ func createStack(cfg Config, endpoint stack.LinkEndpoint) (*stack.Stack, error) 
 	// packet for the outside world reaches the forwarder at all.
 	s.SetSpoofing(nicID, true)
 	s.SetPromiscuousMode(nicID, true)
+	s.SetTransportProtocolHandler(icmp.ProtocolNumber4, answerEcho(s))
 
 	_, parsedSubnet, err := net.ParseCIDR(cfg.Subnet)
 	if err != nil {
