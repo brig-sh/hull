@@ -642,9 +642,14 @@ func (l *claimedListener) Close() error {
 // to clean up, and the file itself is never removed: removing it would let a
 // claimant lock a new file while another still holds the old one.
 func lockSocketClaim(path string) (*os.File, error) {
-	f, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	// Read-only is enough for flock, and 0644 lets another user open the
+	// file a gateway of yours left in a shared directory such as /tmp, where
+	// the sticky bit would stop them removing it.
+	lockPath := path + ".lock"
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDONLY, 0o644)
 	if err != nil {
-		return nil, fmt.Errorf("cannot lock the gateway socket %s: %w", path, bareErr(err))
+		return nil, fmt.Errorf("cannot lock the gateway socket %s: %w\n"+
+			"remove %s if no gateway is using it, or pick another socket path", path, bareErr(err), lockPath)
 	}
 	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
 		_ = f.Close()
@@ -696,7 +701,18 @@ func unlockSocketClaim(f *os.File) {
 // Returns an error when another process holds path, when path or the staged
 // name is too long for a socket, or when the socket cannot be bound,
 // restricted or linked.
-func claimOwnerOnlyUnixSocket(path string) (net.Listener, error) {
+func claimOwnerOnlyUnixSocket(path string) (l net.Listener, err error) {
+	// The same claim lock as claimUnixSocket: clearing a stale socket and
+	// linking the new one are separate steps too.
+	lock, err := lockSocketClaim(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err != nil {
+			unlockSocketClaim(lock)
+		}
+	}()
 	if err := clearStaleUnixSocket("gateway API", path,
 		"pass a shorter --api path"); err != nil {
 		return nil, err
@@ -716,7 +732,7 @@ func claimOwnerOnlyUnixSocket(path string) (net.Listener, error) {
 	defer func() { _ = os.RemoveAll(dir) }()
 
 	staging := filepath.Join(dir, stagedSocketName)
-	l, err := net.Listen("unix", staging)
+	l, err = net.Listen("unix", staging)
 	if err != nil {
 		return nil, fmt.Errorf("failed to listen on %s: %w", path, err)
 	}
@@ -728,7 +744,7 @@ func claimOwnerOnlyUnixSocket(path string) (net.Listener, error) {
 		_ = l.Close()
 		return nil, fmt.Errorf("failed to name %s: %w", path, err)
 	}
-	return l, nil
+	return &claimedListener{UnixListener: l.(*net.UnixListener), lock: lock}, nil
 }
 
 // stagingPrefix names the directory the API socket is bound in before it is

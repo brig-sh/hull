@@ -17,6 +17,7 @@ package main
 
 import (
 	"net"
+	"os"
 	"sync"
 	"testing"
 )
@@ -54,5 +55,54 @@ func TestClaimUnixSocketConcurrentClaimsOfAStaleSocket(t *testing.T) {
 		if won != 1 {
 			t.Fatalf("attempt %d: %d of 2 concurrent claims of one stale socket succeeded, want exactly 1", i, won)
 		}
+	}
+}
+
+// The API socket's claim is serialized the same way.
+func TestClaimOwnerOnlyUnixSocketConcurrentClaimsOfAStaleSocket(t *testing.T) {
+	dir := shortSocketDir(t)
+	for i := range 300 {
+		path := socketPath(t, dir, "api.sock")
+		_ = os.Remove(path) // the gateway removes the API socket, not Close
+		staleSocketFile(t, path)
+		var wg sync.WaitGroup
+		got := make([]net.Listener, 2)
+		for g := range 2 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				got[g], _ = claimOwnerOnlyUnixSocket(path)
+			}()
+		}
+		wg.Wait()
+		won := 0
+		for _, l := range got {
+			if l != nil {
+				won++
+				_ = l.Close()
+			}
+		}
+		if won != 1 {
+			t.Fatalf("attempt %d: %d of 2 concurrent claims of one stale socket succeeded, want exactly 1", i, won)
+		}
+	}
+}
+
+// The claim lock file is readable by other users, so one left in a shared
+// directory does not lock them out of the path for good.
+func TestSocketClaimLockIsReadableByOthers(t *testing.T) {
+	dir := shortSocketDir(t)
+	path := socketPath(t, dir, "shared.sock")
+	l, err := claimUnixSocket(path)
+	if err != nil {
+		t.Fatalf("claimUnixSocket: %v", err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	fi, err := os.Stat(path + ".lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm()&0o044 != 0o044 {
+		t.Errorf("claim lock mode is %o, want group and others able to read it", fi.Mode().Perm())
 	}
 }

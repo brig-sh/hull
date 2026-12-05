@@ -363,7 +363,8 @@ func TestClaimOwnerOnlyUnixSocketIsOwnerOnly(t *testing.T) {
 	}
 }
 
-// Nothing is left behind in the directory but the socket itself.
+// Nothing of the staging is left behind in the directory: only the socket
+// and its claim lock, which stays by design.
 func TestClaimOwnerOnlyUnixSocketStagesNothingPermanent(t *testing.T) {
 	dir := shortSocketDir(t)
 	path := socketPath(t, dir, "api")
@@ -378,7 +379,7 @@ func TestClaimOwnerOnlyUnixSocketStagesNothingPermanent(t *testing.T) {
 		t.Fatalf("read %s: %v", dir, err)
 	}
 	for _, e := range entries {
-		if e.Name() != filepath.Base(path) {
+		if e.Name() != filepath.Base(path) && e.Name() != filepath.Base(path)+".lock" {
 			t.Fatalf("%s left behind in %s", e.Name(), dir)
 		}
 	}
