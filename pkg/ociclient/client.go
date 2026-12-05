@@ -210,16 +210,24 @@ func (c *Client) PullPlatform(ctx context.Context, ref, platformStr string) (*Pu
 			}
 		}
 		if damaged == nil {
-			log.Debugf("image %s already present, skipping unpack", digestStr)
-			if _, err := c.store.SaveImage(digestStr, metadata); err != nil {
+			// Another process may have removed or replaced the image since
+			// it was found complete. RefreshImage never recreates it; when it
+			// is gone this is an ordinary miss, and the pull unpacks it.
+			err := c.store.RefreshImage(digestStr, metadata)
+			switch {
+			case err == nil:
+				log.Debugf("image %s already present, skipping unpack", digestStr)
+				return &PullResult{
+					Digest:    digestStr,
+					Size:      totalSize,
+					Labels:    labels,
+					Platforms: []string{fmt.Sprintf("%s/%s", config.OS, config.Architecture)},
+				}, nil
+			case errors.Is(err, store.ErrImageNotFound):
+				log.Debugf("image %s was removed while this pull looked at it; unpacking it", digestStr)
+			default:
 				return nil, fmt.Errorf("failed to refresh image metadata: %w", err)
 			}
-			return &PullResult{
-				Digest:    digestStr,
-				Size:      totalSize,
-				Labels:    labels,
-				Platforms: []string{fmt.Sprintf("%s/%s", config.OS, config.Architecture)},
-			}, nil
 		}
 	}
 

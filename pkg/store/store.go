@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -275,6 +276,39 @@ func (s *Store) SaveImage(digest string, metadata *ImageMetadata) (string, error
 	}
 
 	return imageDir, nil
+}
+
+// RefreshImage rewrites the metadata of an image that is already published,
+// as a pull that finds its digest complete does to record the reference it
+// resolved.
+//
+// Unlike SaveImage it never creates the image directory. Another process can
+// remove the image, or be halfway through replacing it, between the caller
+// finding it complete and this call: recreating images/<digest> then left a
+// directory holding only image.json, which made a concurrent commit of the
+// same digest fail with "file exists" and lose the image it had displaced.
+// It returns ErrImageNotFound when the image is no longer there, which the
+// caller treats as a cache miss.
+func (s *Store) RefreshImage(digest string, metadata *ImageMetadata) error {
+	if err := ValidateImageDigest(digest); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	unlock, err := s.lockFile()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	imageDir := filepath.Join(s.rootDir, "images", digest)
+	if _, err := os.Stat(filepath.Join(imageDir, "image.json")); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("%w: %s", ErrImageNotFound, digest)
+		}
+		return err
+	}
+	return WriteImageMetadata(imageDir, metadata)
 }
 
 // WriteImageMetadata writes image.json into an arbitrary directory. The pull
