@@ -755,6 +755,7 @@ func clearStaleUnixSocket(what, path, remedy string) error {
 		if rmErr != nil && !errors.Is(rmErr, fs.ErrNotExist) {
 			return fmt.Errorf("failed to remove stale socket %s: %w", path, rmErr)
 		}
+		hookStaleSocketCleared(path)
 	case errors.Is(err, fs.ErrNotExist):
 		// Nothing at the path. net.Listen creates it.
 	default:

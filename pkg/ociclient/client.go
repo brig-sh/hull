@@ -296,6 +296,7 @@ func (c *Client) PullPlatform(ctx context.Context, ref, platformStr string) (*Pu
 		return nil, err
 	}
 	if len(holders) > 0 {
+		hookHeldKept(digestStr)
 		log.Warnf("image %s is in use by instances %s, so the image they have is kept as is; "+
 			"stop them and use `hull rmi --force`, or remove them with `hull rm --force`, then pull again",
 			digestStr, strings.Join(holders, ", "))
