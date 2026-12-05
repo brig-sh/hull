@@ -302,11 +302,15 @@ func (s *Store) RefreshImage(digest string, metadata *ImageMetadata) error {
 	defer unlock()
 
 	imageDir := filepath.Join(s.rootDir, "images", digest)
-	if _, err := os.Stat(filepath.Join(imageDir, "image.json")); err != nil {
+	fi, err := os.Stat(imageDir)
+	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("%w: %s", ErrImageNotFound, digest)
 		}
 		return err
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("%w: %s is not a directory", ErrImageNotFound, digest)
 	}
 	return WriteImageMetadata(imageDir, metadata)
 }
