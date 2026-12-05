@@ -129,3 +129,11 @@ replace github.com/urunc-dev/urunc => github.com/NOFireAI/urunc_fork v0.8.2-0.20
 // hull builds it from this tree: a change to the client and its use here land
 // in one commit, and the version above is a placeholder the replace resolves.
 replace github.com/brig-sh/hull/pkg/telemetry => ./pkg/telemetry
+
+// The network gateway's switch comes from NOFireAI's fork of
+// gvisor-tap-vsock: v0.8.9 plus one guard, on the fork's nofire/v0.8.9
+// branch. Upstream's switch panics when it sends to a member a failed write
+// has just disconnected, and the panic takes the whole gateway down. Upstream
+// fixed it in v0.9.1, which needs a newer gVisor and changes APIs netgw uses;
+// drop this replace when hull moves to it.
+replace github.com/containers/gvisor-tap-vsock => github.com/NOFireAI/gvisor-tap-vsock v0.8.10-0.20261205192200-d4fec98e5b8f
