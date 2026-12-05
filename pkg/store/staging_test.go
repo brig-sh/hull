@@ -280,3 +280,148 @@ func TestCreateStagingReturnsLockFailure(t *testing.T) {
 		t.Fatalf("CreateStaging = %v, %v after %d attempts", held, err, attempts)
 	}
 }
+
+func plantReadOnlySubtree(t *testing.T, root string) {
+	t.Helper()
+	nested := filepath.Join(root, "ro", "inner")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nested, "file"), []byte("data"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(nested, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(root, "ro"), 0o555); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRemoveTreeRemovesReadOnlyHierarchyWithoutFollowingSymlinks(t *testing.T) {
+	base := t.TempDir()
+	outside := filepath.Join(base, "outside")
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	victim := filepath.Join(outside, "keep")
+	if err := os.WriteFile(victim, []byte("keep"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(outside, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(outside, 0o755) })
+
+	tree := filepath.Join(base, "tree")
+	nested := filepath.Join(tree, "ro", "locked")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nested, "f"), []byte("x"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(tree, "ro", "escape")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(nested, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(tree, "ro"), 0o555); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := RemoveTree(tree); err != nil {
+		t.Fatalf("RemoveTree: %v", err)
+	}
+	if _, err := os.Lstat(tree); !os.IsNotExist(err) {
+		t.Errorf("tree still exists after RemoveTree: %v", err)
+	}
+	if _, err := os.Stat(victim); err != nil {
+		t.Errorf("file outside tree was affected: %v", err)
+	}
+	fi, err := os.Stat(outside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o555 {
+		t.Errorf("outside dir mode = %o, want 555 (symlink target was chmodded)", fi.Mode().Perm())
+	}
+}
+
+func TestStoreRemovesReadOnlyTrees(t *testing.T) {
+	t.Run("RemoveStagingDir and SweepStaging", func(t *testing.T) {
+		s := newTestStore(t)
+		name := stagingTestDigest + ".tmp-99"
+		dir := plantStaging(t, s, name)
+		plantReadOnlySubtree(t, filepath.Join(dir, "rootfs"))
+
+		removed, err := s.SweepStaging()
+		if err != nil {
+			t.Fatalf("SweepStaging: %v", err)
+		}
+		if len(removed) != 1 || removed[0] != name {
+			t.Fatalf("SweepStaging removed %v, want [%s]", removed, name)
+		}
+		if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+			t.Errorf("staging dir survived SweepStaging: %v", err)
+		}
+	})
+
+	t.Run("DeleteImage", func(t *testing.T) {
+		s := newTestStore(t)
+		imgDir := s.ImageDir(stagingTestDigest)
+		plantReadOnlySubtree(t, filepath.Join(imgDir, "rootfs"))
+
+		if err := s.DeleteImage(stagingTestDigest); err != nil {
+			t.Fatalf("DeleteImage: %v", err)
+		}
+		if _, err := os.Lstat(imgDir); !os.IsNotExist(err) {
+			t.Errorf("image dir survived DeleteImage: %v", err)
+		}
+		if leftovers, err := s.StagingDirs(); err != nil {
+			t.Fatal(err)
+		} else if len(leftovers) != 0 {
+			t.Errorf("displaced image dir survived DeleteImage: %v", leftovers)
+		}
+	})
+
+	t.Run("CommitImage displaced cleanup", func(t *testing.T) {
+		s := newTestStore(t)
+		plantReadOnlySubtree(t, filepath.Join(s.ImageDir(stagingTestDigest), "rootfs"))
+
+		staging := filepath.Join(s.RootDir(), "images", stagingTestDigest+".tmp-100")
+		held, err := CreateStaging(staging)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = held.Close() }()
+		if err := os.MkdirAll(filepath.Join(staging, "rootfs"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := s.CommitImage(stagingTestDigest, staging, held); err != nil {
+			t.Fatalf("CommitImage: %v", err)
+		}
+		leftovers, err := s.StagingDirs()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(leftovers) != 0 {
+			t.Errorf("displaced image with 0555 dir was left behind: %v", leftovers)
+		}
+	})
+
+	t.Run("DeleteInstance", func(t *testing.T) {
+		s := newTestStore(t)
+		instDir := filepath.Join(s.RootDir(), "instances", "inst-ro")
+		plantReadOnlySubtree(t, instDir)
+
+		if err := s.DeleteInstance("inst-ro"); err != nil {
+			t.Fatalf("DeleteInstance: %v", err)
+		}
+		if _, err := os.Lstat(instDir); !os.IsNotExist(err) {
+			t.Errorf("instance dir survived DeleteInstance: %v", err)
+		}
+	})
+}

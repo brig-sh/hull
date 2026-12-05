@@ -644,3 +644,72 @@ func TestPullAsksTheCallerWhetherAHolderIsLive(t *testing.T) {
 		})
 	}
 }
+
+func gzipLayer(t *testing.T, entries ...tarEntry) v1.Layer {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	if _, err := io.Copy(zw, rawTarball(t, entries...)); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	data := buf.Bytes()
+	layer, err := gcrtarball.LayerFromOpener(func() (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(data)), nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return layer
+}
+
+func TestPullFailureCleansUpReadOnlyStagingDir(t *testing.T) {
+	srv := httptest.NewServer(registry.New())
+	t.Cleanup(srv.Close)
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	l0 := gzipLayer(t,
+		tarEntry{hdr: tar.Header{Name: "ro/", Typeflag: tar.TypeDir, Mode: 0o555}},
+		tarEntry{hdr: tar.Header{Name: "ro/file", Typeflag: tar.TypeReg, Mode: 0o444}, body: "x"},
+	)
+	l1 := gzipLayer(t,
+		tarEntry{hdr: tar.Header{Name: "../escape", Typeflag: tar.TypeReg, Mode: 0o644}, body: "bad"},
+	)
+	img, err := mutate.AppendLayers(empty.Image, l0, l1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := img.ConfigFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.OS, cfg.Architecture = "linux", "arm64"
+	img, err = mutate.ConfigFile(img, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	refStr := u.Host + "/urunc/failro:latest"
+	ref, err := name.ParseReference(refStr, name.Insecure)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := remote.Write(ref, img); err != nil {
+		t.Fatal(err)
+	}
+
+	c, s := newClient(t)
+	if _, err := c.Pull(context.Background(), refStr); err == nil {
+		t.Fatal("expected Pull to fail on second layer")
+	}
+	if leftovers, err := s.StagingDirs(); err != nil {
+		t.Fatal(err)
+	} else if len(leftovers) != 0 {
+		t.Errorf("failed pull left read-only staging dirs behind: %v", leftovers)
+	}
+}

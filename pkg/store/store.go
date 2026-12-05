@@ -689,7 +689,7 @@ func (s *Store) DeleteInstance(id string) error {
 	defer s.mu.Unlock()
 
 	instanceDir := filepath.Join(s.rootDir, "instances", id)
-	return os.RemoveAll(instanceDir)
+	return RemoveTree(instanceDir)
 }
 
 // RootDir returns the root directory of the store
