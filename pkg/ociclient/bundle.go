@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/brig-sh/hull/pkg/store"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/opencontainers/runtime-spec/specs-go"
 )
@@ -65,7 +66,9 @@ func (c *Client) GenerateBundle(bundleDir, imageDigest string, imgConfig *v1.Con
 
 	// Create rootfs symlink to the image rootfs
 	rootfsLink := filepath.Join(bundleDir, "rootfs")
-	if err := os.RemoveAll(rootfsLink); err != nil && !os.IsNotExist(err) {
+	// rootfs may be a clone of the image rather than a link to it, with the
+	// image's read-only directories.
+	if err := store.RemoveTree(rootfsLink); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("failed to remove existing rootfs symlink: %w", err)
 	}
 
