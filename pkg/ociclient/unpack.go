@@ -424,6 +424,75 @@ func removeForReplace(root *os.Root, name string) error {
 	return nil
 }
 
+// removeAllInRoot applies a whiteout: it removes name and everything under it
+// through root, as root.RemoveAll does, even when a lower layer made name's
+// directory, or a directory inside name, read-only.
+//
+// A whiteout deletes from a lower layer, and lower layers ship read-only
+// directories: Fedora's /usr/bin is 0555. Unlinking needs write permission
+// on the directory, even for its owner, so an unprivileged pull would fail on
+// such an image. When the first attempt is refused, this opens the parent for
+// writing, as removeForReplace does, and gives the owner full permission on
+// every directory under name, which is about to go anyway. The parent's mode,
+// setuid, setgid and sticky bits included, is put back.
+//
+// Every step goes through root, so a layer cannot aim the chmod or the
+// removal at a host file by planting a symlink first.
+func removeAllInRoot(root *os.Root, name string) error {
+	err := root.RemoveAll(name)
+	if err == nil || !errors.Is(err, fs.ErrPermission) {
+		return err
+	}
+	parent := filepath.Dir(name)
+	fi, statErr := root.Stat(parent)
+	if statErr != nil {
+		return err
+	}
+	restore := fi.Mode() & (fs.ModePerm | fs.ModeSetuid | fs.ModeSetgid | fs.ModeSticky)
+	if chErr := root.Chmod(parent, restore|0o300); chErr != nil {
+		return err
+	}
+	defer func() { _ = root.Chmod(parent, restore) }()
+	// Only a real directory is walked: WalkDir stats its root through the
+	// os.Root, which follows a symlink, and would open up whatever the link
+	// points at while the removal unlinks only the link.
+	if fi, lerr := root.Lstat(name); lerr != nil || !fi.IsDir() {
+		return root.RemoveAll(name)
+	}
+	_ = fs.WalkDir(root.FS(), filepath.ToSlash(name), func(p string, d fs.DirEntry, walkErr error) error {
+		// WalkDir visits a directory before reading it, so one its owner
+		// cannot read or search is opened up before the walk descends.
+		if walkErr == nil && d.IsDir() {
+			_ = root.Chmod(filepath.FromSlash(p), 0o700)
+		}
+		return nil
+	})
+	return root.RemoveAll(name)
+}
+
+// inWritableParent runs op, which removes or creates name, and when the
+// kernel refuses it for permission, runs it again with name's directory
+// opened for writing, as removeForReplace does. The directory's mode, setuid,
+// setgid and sticky bits included, is put back afterwards. A lower layer can
+// make the directory read-only, as Fedora's 0555 /usr/bin is.
+func inWritableParent(root *os.Root, name string, op func() error) error {
+	err := op()
+	if err == nil || !errors.Is(err, fs.ErrPermission) {
+		return err
+	}
+	parent := filepath.Dir(name)
+	fi, statErr := root.Stat(parent)
+	if statErr != nil {
+		return err
+	}
+	restore := fi.Mode() & (fs.ModePerm | fs.ModeSetuid | fs.ModeSetgid | fs.ModeSticky)
+	if chErr := root.Chmod(parent, restore|0o300); chErr != nil {
+		return err
+	}
+	defer func() { _ = root.Chmod(parent, restore) }()
+	return op()
+}
+
 // archiveName turns a tar entry name into a path relative to the rootfs root,
 // rejecting the names that are trying to leave it.
 //
@@ -563,7 +632,7 @@ func extractTarIgnoreChown(r io.Reader, rootfsDir string) error {
 					return fmt.Errorf("failed to apply opaque whiteout in %s: %w", dir, rerr)
 				}
 				for _, n := range names {
-					if err := root.RemoveAll(filepath.Join(dir, n)); err != nil {
+					if err := removeAllInRoot(root, filepath.Join(dir, n)); err != nil {
 						return fmt.Errorf("failed to apply opaque whiteout in %s: %w", dir, err)
 					}
 				}
@@ -580,7 +649,7 @@ func extractTarIgnoreChown(r io.Reader, rootfsDir string) error {
 					return fmt.Errorf("refusing whiteout entry %q: names no target", header.Name)
 				}
 				victim := filepath.Join(dir, trimmed)
-				if err := root.RemoveAll(victim); err != nil {
+				if err := removeAllInRoot(root, victim); err != nil {
 					return fmt.Errorf("failed to apply whiteout for %s: %w", victim, err)
 				}
 			}
@@ -687,11 +756,16 @@ func extractTarIgnoreChown(r io.Reader, rootfsDir string) error {
 			// one. The containment is on the other side: any later entry that
 			// tries to walk through this link is resolved by root, and stops
 			// at the rootfs boundary whatever the link says.
-			if err := root.RemoveAll(name); err != nil && !os.IsNotExist(err) {
-				return fmt.Errorf("failed to remove existing symlink %s: %w", name, err)
-			}
-			if err := root.Symlink(header.Linkname, name); err != nil {
-				return fmt.Errorf("failed to create symlink %s -> %s: %w", name, header.Linkname, err)
+			if err := inWritableParent(root, name, func() error {
+				if err := removeAllInRoot(root, name); err != nil && !os.IsNotExist(err) {
+					return fmt.Errorf("failed to remove existing symlink %s: %w", name, err)
+				}
+				if err := root.Symlink(header.Linkname, name); err != nil {
+					return fmt.Errorf("failed to create symlink %s -> %s: %w", name, header.Linkname, err)
+				}
+				return nil
+			}); err != nil {
+				return err
 			}
 			keepAttr(true)
 
@@ -725,10 +799,18 @@ func extractTarIgnoreChown(r io.Reader, rootfsDir string) error {
 			if fi, lerr := root.Lstat(source); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
 				return fmt.Errorf("refusing hard link %s -> %s: source is a symlink", name, source)
 			}
-			if err := root.RemoveAll(name); err != nil && !os.IsNotExist(err) {
-				return fmt.Errorf("failed to remove existing file %s: %w", name, err)
+			var removeErr error
+			err = inWritableParent(root, name, func() error {
+				if rerr := removeAllInRoot(root, name); rerr != nil && !os.IsNotExist(rerr) {
+					removeErr = rerr
+					return rerr
+				}
+				return root.Link(source, name)
+			})
+			if removeErr != nil {
+				return fmt.Errorf("failed to remove existing file %s: %w", name, removeErr)
 			}
-			if err := root.Link(source, name); err != nil {
+			if err != nil {
 				data, rerr := root.ReadFile(source)
 				if rerr != nil {
 					if os.IsNotExist(rerr) {
