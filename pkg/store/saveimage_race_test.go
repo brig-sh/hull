@@ -15,6 +15,8 @@
 package store
 
 import (
+	"errors"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -63,4 +65,22 @@ func TestSaveImageNeverExposesPartialMetadata(t *testing.T) {
 	}
 	stop.Store(true)
 	<-done
+}
+
+// RefreshImage must not bring back an image another process removed: an
+// empty images/<digest> holding only image.json makes a concurrent commit of
+// the same digest fail with "file exists".
+func TestRefreshImageDoesNotRecreateARemovedImage(t *testing.T) {
+	s, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := "sha256:" + strings.Repeat("d", 64)
+	err = s.RefreshImage(digest, &ImageMetadata{Ref: "r/x:v1", Digest: digest})
+	if !errors.Is(err, ErrImageNotFound) {
+		t.Fatalf("RefreshImage of a missing image: %v, want ErrImageNotFound", err)
+	}
+	if _, err := os.Stat(s.ImageDir(digest)); !os.IsNotExist(err) {
+		t.Errorf("RefreshImage created %s (stat: %v)", s.ImageDir(digest), err)
+	}
 }
