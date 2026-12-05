@@ -1,0 +1,14 @@
+# Build context for the Antithesis images (antithesis/*/Dockerfile).
+.git
+.claude
+.cache
+build
+dist
+vz-runner
+hvi-vmm
+packaging
+assets
+docs
+**/.build
+antithesis/**/config
+antithesis/runs

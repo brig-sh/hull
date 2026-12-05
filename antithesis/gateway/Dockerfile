@@ -1,0 +1,68 @@
+# Images for the gateway workload. Build context: the repository root.
+FROM golang:1-trixie AS build
+RUN go install github.com/antithesishq/antithesis-sdk-go/tools/antithesis-go-toolexec@v0.9.0
+WORKDIR /src
+COPY go.mod go.sum ./
+COPY pkg/telemetry/go.mod pkg/telemetry/go.sum* pkg/telemetry/
+COPY antithesis/go.mod antithesis/go.sum antithesis/
+RUN --mount=type=cache,target=/go/pkg/mod go mod download && cd antithesis && go mod download
+COPY . .
+# FINDINGS.md 5: gvisor-tap-vsock v0.8.9 crashes the gateway when a frame is
+# sent to a member that was just disconnected. With PATCH_GTV set, hull is
+# built against v0.8.9 with upstream's guard (v0.9.1) applied, so runs can
+# explore past that known crash. Set PATCH_GTV= to test hull as shipped.
+ARG PATCH_GTV=1
+RUN --mount=type=cache,target=/go/pkg/mod \
+    if [ -n "$PATCH_GTV" ]; then \
+      d=$(go list -m -f '{{.Dir}}' github.com/containers/gvisor-tap-vsock) && \
+      cp -r "$d" /gtv && chmod -R u+w /gtv && \
+      grep -q '^		conn := e.conns\[id\]$' /gtv/pkg/tap/switch.go && \
+      sed -i 's/^		conn := e.conns\[id\]$/		conn, ok := e.conns[id]\n		if !ok {\n			return nil\n		}/' /gtv/pkg/tap/switch.go && \
+      grep -q 'conn, ok := e.conns\[id\]' /gtv/pkg/tap/switch.go && \
+      go mod edit -replace github.com/containers/gvisor-tap-vsock=/gtv; \
+    fi
+# netgo keeps the pure-Go resolver the gateway uses; antithesis compiles
+# hull's exploration hooks (antithesis_on.go).
+ENV CGO_ENABLED=1 ANTITHESIS_INSTRUMENT=github.com/brig-sh/hull GOFLAGS=-tags=netgo,antithesis
+ARG COVERAGE=
+# hull itself.
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    mkdir -p /out && \
+    if [ -n "$COVERAGE" ]; then \
+      ANTITHESIS_SKIP_COVERAGE=true go build -p 2 -toolexec=antithesis-go-toolexec -cover -covermode=atomic \
+        -coverpkg=github.com/brig-sh/hull/... -o /out/hull ./cmd/hull; mkdir -p /symbols; \
+    else \
+      go build -p 2 -toolexec=antithesis-go-toolexec -o /out/hull ./cmd/hull; \
+    fi
+WORKDIR /src/antithesis
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    for b in gw-driver gw-upstream; do \
+      if [ -n "$COVERAGE" ]; then \
+        ANTITHESIS_SKIP_COVERAGE=true go build -p 2 -toolexec=antithesis-go-toolexec -cover -covermode=atomic \
+          -coverpkg=github.com/brig-sh/hull/... -o /out/$b ./cmd/$b || exit 1; \
+      else \
+        go build -p 2 -toolexec=antithesis-go-toolexec -o /out/$b ./cmd/$b || exit 1; \
+      fi; \
+    done
+
+FROM debian:trixie-slim AS base
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates curl jq procps dnsutils netcat-openbsd iproute2 && \
+    rm -rf /var/lib/apt/lists/* && \
+    mkdir -p /sock /coverage/gateway /coverage/driver /coverage/upstream
+COPY --from=build /symbols /symbols
+
+FROM base AS gateway
+COPY --from=build /out/hull /usr/local/bin/
+COPY antithesis/gateway/gateway.sh /usr/local/bin/gateway.sh
+CMD ["/usr/local/bin/gateway.sh"]
+
+FROM base AS upstream
+COPY --from=build /out/gw-upstream /usr/local/bin/
+CMD ["/usr/local/bin/gw-upstream"]
+
+FROM base AS driver
+COPY --from=build /out/gw-driver /usr/local/bin/
+COPY antithesis/store/first_start_workload /opt/antithesis/test/v1/main/first_start_workload
+RUN chmod 755 /opt/antithesis/test/v1/main/first_start_workload
+CMD ["/usr/local/bin/gw-driver"]
