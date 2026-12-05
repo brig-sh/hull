@@ -157,8 +157,8 @@ ghcr.io/brig-sh/boot-assets:<version>-<os>-<arch>
 
 hull takes the release it was built for, its `BundleVersion`, by that
 immutable tag: on an Apple Silicon Mac
-`ghcr.io/brig-sh/boot-assets:0.2.2-darwin-arm64`, and on Linux `0.2.2-linux-amd64`
-or `0.2.2-linux-arm64`, by the host's architecture. The initrd and hull are
+`ghcr.io/brig-sh/boot-assets:0.2.3-darwin-arm64`, and on Linux `0.2.3-linux-amd64`
+or `0.2.3-linux-arm64`, by the host's architecture. The initrd and hull are
 two halves of one contract (the init hull starts, the root it names, the files
 it appends), so a hull never takes a newer release on its own. A cache fetched
 from another reference is fetched again. `HULL_BOOT_ASSETS_REF` overrides the
