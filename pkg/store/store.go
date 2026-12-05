@@ -248,10 +248,22 @@ func New(rootDir string) (*Store, error) {
 	return store, nil
 }
 
-// SaveImage stores image metadata and returns the image directory path
+// SaveImage stores image metadata and returns the image directory path.
+//
+// A pull that finds its digest already complete calls this to record the
+// reference it resolved, on an image other processes may be reading. The
+// file is replaced by a rename, never rewritten in place, and under the store
+// lock, so a reader sees the old metadata or the new and never an empty or
+// half-written file: `hull prune` deletes an image whose metadata it cannot
+// read.
 func (s *Store) SaveImage(digest string, metadata *ImageMetadata) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	unlock, err := s.lockFile()
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
 
 	imageDir := filepath.Join(s.rootDir, "images", digest)
 	if err := os.MkdirAll(imageDir, 0700); err != nil {
@@ -269,13 +281,33 @@ func (s *Store) SaveImage(digest string, metadata *ImageMetadata) (string, error
 // path uses this to place the metadata inside the staging directory, so the
 // rename that publishes the rootfs publishes the metadata with it: there is
 // never a moment where one exists without the other.
+//
+// The file is written beside its final name and renamed over it, so a reader
+// never finds it truncated.
 func WriteImageMetadata(dir string, metadata *ImageMetadata) error {
 	data, err := json.MarshalIndent(metadata, "", "  ")
 	if err != nil {
 		return fmt.Errorf("failed to marshal image metadata: %w", err)
 	}
 
-	if err := os.WriteFile(filepath.Join(dir, "image.json"), data, 0600); err != nil {
+	tmp, err := os.CreateTemp(dir, "image.json.tmp-*")
+	if err != nil {
+		return fmt.Errorf("failed to write image metadata: %w", err)
+	}
+	tmpName := tmp.Name()
+	defer func() { _ = os.Remove(tmpName) }()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("failed to write image metadata: %w", err)
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("failed to write image metadata: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("failed to write image metadata: %w", err)
+	}
+	if err := os.Rename(tmpName, filepath.Join(dir, "image.json")); err != nil {
 		return fmt.Errorf("failed to write image metadata: %w", err)
 	}
 
