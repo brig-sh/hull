@@ -112,7 +112,7 @@ func (w *workload) checkInstance(id string) {
 
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.epoch != epoch || w.inst[id] != h || h.lastDeleteSent != lastDelete || h.deletesPending != 0 {
+	if w.epoch != epoch || w.inst[id] != h || h.lastDeleteSent != lastDelete || h.deletesPending != 0 || h.createdAt.IsZero() {
 		return
 	}
 	details := map[string]any{"id": id, "epoch": epoch}
@@ -208,7 +208,7 @@ func (w *workload) checkImages(wait bool) (checked int) {
 		assert.Always(img != nil, "every published image directory names a fixture digest", map[string]any{"name": name})
 		if img == nil || !s.ImageComplete(name) {
 			if img != nil {
-				logChange("incomplete "+name, "published image %s is not complete", name)
+				logChange("incomplete", "published image %s is not complete", name)
 			}
 			continue
 		}

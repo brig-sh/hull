@@ -204,7 +204,13 @@ func (w *workload) noteEpoch(e string) {
 		assert.Sometimes(true, "the storehost restarts and the workload carries on", nil)
 	}
 	w.epoch = e
-	w.inst = map[string]*instHistory{}
+	// The wipe removed every record, so none is known to exist any more.
+	// The rest of each history stays: an operation sent before the restart
+	// can still reach the new agent and run against the new store, a delete
+	// after a create, or a save after a read.
+	for _, h := range w.inst {
+		h.createdAt, h.createdSent = time.Time{}, time.Time{}
+	}
 }
 
 func (w *workload) currentEpoch() string {

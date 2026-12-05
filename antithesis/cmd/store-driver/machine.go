@@ -6,7 +6,6 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -195,7 +194,7 @@ func (w *workload) pull(p fixtures.Pull) {
 		assert.Sometimes(true, "a pull succeeds", details)
 	default:
 		assert.Sometimes(true, "a pull fails without being killed", details)
-		logChange("pull failed "+p.Ref, "pull %s %s failed: %s", p.Ref, p.Platform, r.Result.Error)
+		logChange("pull failed", "pull %s %s failed: %s", p.Ref, p.Platform, r.Result.Error)
 	}
 }
 
@@ -243,7 +242,7 @@ func (w *workload) rmi(digest string) {
 		assert.Sometimes(true, "an image is removed", details)
 	case r.Result.NotFound:
 	default:
-		logChange("rmi failed "+digest, "rmi %s failed: %s", digest, r.Result.Error)
+		logChange("rmi failed", "rmi %s failed: %s", digest, r.Result.Error)
 	}
 }
 
@@ -262,23 +261,44 @@ func (w *workload) sweep() {
 	}
 }
 
-// lastLogged holds, per kind of message, the last one logged, so a failure
-// that repeats, such as every operation while the storehost is down, is
-// logged once rather than flooding the run.
-var lastLogged sync.Map
+// logLimit bounds how often one kind of message is logged. A failure that
+// repeats, such as every pull while the registry is partitioned or every
+// operation while the storehost is down, would otherwise flood the run.
+const logLimit = 5 * time.Second
 
-func logChange(kind, format string, args ...any) {
-	msg := fmt.Sprintf(format, args...)
-	// Digests and process ids change on every repeat of one failure.
-	key := digestOrPID.ReplaceAllString(msg, "#")
-	if prev, ok := lastLogged.Load(kind); ok && prev == key {
-		return
-	}
-	lastLogged.Store(kind, key)
-	log.Print(msg)
+type logState struct {
+	last       time.Time
+	suppressed int
 }
 
-var digestOrPID = regexp.MustCompile(`sha256:[0-9a-f]+|\.(tmp|old)-[0-9A-Z-]+|[0-9]{3,}`)
+var (
+	logMu     sync.Mutex
+	logStates = map[string]*logState{}
+)
+
+// logChange logs a message of a kind at most once per logLimit, and says how
+// many it skipped in between.
+func logChange(kind, format string, args ...any) {
+	logMu.Lock()
+	st := logStates[kind]
+	if st == nil {
+		st = &logState{}
+		logStates[kind] = st
+	}
+	if time.Since(st.last) < logLimit {
+		st.suppressed++
+		logMu.Unlock()
+		return
+	}
+	skipped := st.suppressed
+	st.last, st.suppressed = time.Now(), 0
+	logMu.Unlock()
+	msg := fmt.Sprintf(format, args...)
+	if skipped > 0 {
+		msg += fmt.Sprintf(" (%d more of this kind not logged)", skipped)
+	}
+	log.Print(msg)
+}
 
 // agentBackoff holds a worker slot a moment after the agent could not be
 // reached, so operations do not spin while the storehost is down.
