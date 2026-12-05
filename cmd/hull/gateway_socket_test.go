@@ -143,7 +143,7 @@ func closeReturnedListener(t *testing.T, l net.Listener) {
 	if l == nil {
 		return
 	}
-	if ul, ok := l.(*net.UnixListener); ok {
+	if ul, ok := l.(interface{ SetUnlinkOnClose(bool) }); ok {
 		ul.SetUnlinkOnClose(false)
 	}
 	_ = l.Close()
