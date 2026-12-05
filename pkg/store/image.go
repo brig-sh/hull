@@ -182,8 +182,8 @@ func (s *Store) swapImage(stagingDir, finalDir, oldDir string, staging *StagingL
 		}
 	}
 	if err := os.Rename(stagingDir, finalDir); err != nil {
+		hookCommitRolledBack(filepath.Base(finalDir), err)
 		if previous != nil {
-			hookCommitRolledBack(filepath.Base(finalDir), err)
 			_ = os.Rename(oldDir, finalDir) // put the usable image back
 			_ = previous.Close()
 		}

@@ -31,7 +31,8 @@ func hookCommitDisplaced(digest string) {
 }
 
 // hookCommitRolledBack is a guarantee, not an exploration mark: under the
-// store lock nothing else should stand in the way of publishing the image.
+// store lock nothing else should stand in the way of publishing the image,
+// whether or not a previous copy was displaced first.
 func hookCommitRolledBack(digest string, err error) {
 	assert.Unreachable("hull store: a commit fails to publish its image", map[string]any{"digest": digest, "error": err.Error()})
 }

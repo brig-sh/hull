@@ -216,10 +216,15 @@ func (w *workload) rmi(digest string) {
 	w.mu.Lock()
 	w.rmiActive[digest]++
 	w.mu.Unlock()
+	var err error
 	defer func() {
 		w.mu.Lock()
 		w.rmiActive[digest]--
 		w.rmiLastEnd[digest] = time.Now()
+		if err != nil {
+			// A removal whose request timed out may still be running.
+			w.rmiLastEnd[digest] = time.Now().Add(orphanWindow)
+		}
 		w.mu.Unlock()
 	}()
 	r, err := w.run([]string{"rmi", digest}, 5*time.Minute)
@@ -279,6 +284,11 @@ var digestOrPID = regexp.MustCompile(`sha256:[0-9a-f]+|\.(tmp|old)-[0-9A-Z-]+|[0
 // reached, so operations do not spin while the storehost is down.
 func agentBackoff() { time.Sleep(500 * time.Millisecond) }
 
+// orphanWindow is how long an operation whose request timed out is assumed
+// to keep running: the agent does not stop a worker when the driver gives up
+// on it, and a pull's own deadline is 10 minutes.
+const orphanWindow = 10 * time.Minute
+
 // evGate paces the eventually by time, not by how often the rule runs:
 // at most one draw a second, so timelines last about 100 s on average and
 // some much longer.
@@ -328,6 +338,11 @@ func (w *workload) instanceOp(action, id, digest, status string) {
 	if action == "inst-delete" {
 		h.deletesPending--
 		h.lastDeleteDone = time.Now()
+		if err != nil {
+			// The request gave up, not the worker: the delete may still
+			// land, so treat it as running for a while yet.
+			h.lastDeleteDone = time.Now().Add(orphanWindow)
+		}
 		return
 	}
 	if err != nil || r.Killed || !r.ok() || r.Epoch != epoch {
