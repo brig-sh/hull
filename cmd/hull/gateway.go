@@ -31,6 +31,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -626,14 +627,18 @@ func claimUnixSocket(path string) (net.Listener, error) {
 // the claim's lock until it is closed.
 type claimedListener struct {
 	*net.UnixListener
-	lock *os.File
+	lock   *os.File
+	unlock sync.Once
 }
 
 // Close closes the listener, which removes the socket, and only then gives up
 // the claim, so the next claimant finds the path free.
+//
+// It can be called more than once, and at once: an http.Server closes the
+// API listener when it stops, and the gateway closes it again on its way out.
 func (l *claimedListener) Close() error {
 	err := l.UnixListener.Close()
-	unlockSocketClaim(l.lock)
+	l.unlock.Do(func() { unlockSocketClaim(l.lock) })
 	return err
 }
 

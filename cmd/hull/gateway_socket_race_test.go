@@ -106,3 +106,22 @@ func TestSocketClaimLockIsReadableByOthers(t *testing.T) {
 		t.Errorf("claim lock mode is %o, want group and others able to read it", fi.Mode().Perm())
 	}
 }
+
+// Closing a claimed listener twice at once, as an http.Server and the
+// gateway's own deferred close do, must be safe under the race detector.
+func TestClaimedListenerClosesConcurrently(t *testing.T) {
+	dir := shortSocketDir(t)
+	l, err := claimUnixSocket(socketPath(t, dir, "close.sock"))
+	if err != nil {
+		t.Fatalf("claimUnixSocket: %v", err)
+	}
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = l.Close()
+		}()
+	}
+	wg.Wait()
+}
