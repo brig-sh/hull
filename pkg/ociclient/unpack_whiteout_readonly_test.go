@@ -108,3 +108,83 @@ func TestWhiteoutUnderReadOnlyDirectory(t *testing.T) {
 		})
 	}
 }
+
+// A whiteout of a symlink in a read-only directory removes the link and
+// leaves what it points at, modes included, as it was.
+func TestWhiteoutOfASymlinkUnderReadOnlyDirectory(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	lower := headerLayer(t,
+		&tar.Header{Name: "usr/", Typeflag: tar.TypeDir, Mode: 0o755},
+		&tar.Header{Name: "usr/libexec/", Typeflag: tar.TypeDir, Mode: 0o755},
+		&tar.Header{Name: "usr/libexec/x11/", Typeflag: tar.TypeDir, Mode: 0o2755},
+		&tar.Header{Name: "usr/libexec/x11/f", Typeflag: tar.TypeReg, Mode: 0o644},
+		&tar.Header{Name: "usr/bin/", Typeflag: tar.TypeDir, Mode: 0o555},
+		&tar.Header{Name: "usr/bin/x11", Typeflag: tar.TypeSymlink, Linkname: "../libexec/x11"},
+	)
+	upper := headerLayer(t, &tar.Header{Name: "usr/bin/.wh.x11", Typeflag: tar.TypeReg})
+	dir := filepath.Join(t.TempDir(), "rootfs")
+	openUp(t, dir)
+	if err := UnpackLayers([]v1.Layer{lower, upper}, dir, newProgress(true, 2, 0)); err != nil {
+		t.Fatalf("UnpackLayers: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "usr/bin/x11")); !os.IsNotExist(err) {
+		t.Errorf("usr/bin/x11 survived its whiteout (lstat: %v)", err)
+	}
+	fi, err := os.Stat(filepath.Join(dir, "usr/libexec/x11"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fi.Mode() & (os.ModePerm | os.ModeSetgid); got != 0o755|os.ModeSetgid {
+		t.Errorf("the whiteout of a link changed the mode of what it points at to %v", got)
+	}
+}
+
+// An upper layer can replace a file in a read-only directory with a symlink
+// or a hard link.
+func TestLinkReplacesAFileUnderReadOnlyDirectory(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	lower := func() v1.Layer {
+		return headerLayer(t,
+			&tar.Header{Name: "usr/", Typeflag: tar.TypeDir, Mode: 0o755},
+			&tar.Header{Name: "usr/bin/", Typeflag: tar.TypeDir, Mode: 0o555},
+			&tar.Header{Name: "usr/bin/bash", Typeflag: tar.TypeReg, Mode: 0o755},
+			&tar.Header{Name: "usr/bin/sh", Typeflag: tar.TypeReg, Mode: 0o755},
+		)
+	}
+	for _, tc := range []struct {
+		name  string
+		upper *tar.Header
+		check func(os.FileInfo) bool
+	}{
+		{"symlink", &tar.Header{Name: "usr/bin/sh", Typeflag: tar.TypeSymlink, Linkname: "bash"},
+			func(fi os.FileInfo) bool { return fi.Mode()&os.ModeSymlink != 0 }},
+		{"hard link", &tar.Header{Name: "usr/bin/sh", Typeflag: tar.TypeLink, Linkname: "usr/bin/bash"},
+			func(fi os.FileInfo) bool { return fi.Mode().IsRegular() }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "rootfs")
+			openUp(t, dir)
+			if err := UnpackLayers([]v1.Layer{lower(), headerLayer(t, tc.upper)}, dir, newProgress(true, 2, 0)); err != nil {
+				t.Fatalf("UnpackLayers: %v", err)
+			}
+			fi, err := os.Lstat(filepath.Join(dir, "usr/bin/sh"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !tc.check(fi) {
+				t.Errorf("usr/bin/sh is %v after the upper layer replaced it", fi.Mode())
+			}
+			bin, err := os.Stat(filepath.Join(dir, "usr/bin"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := bin.Mode().Perm(); got != 0o555 {
+				t.Errorf("usr/bin mode is %o afterwards, want 555", got)
+			}
+		})
+	}
+}
