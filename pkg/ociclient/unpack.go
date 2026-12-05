@@ -424,6 +424,46 @@ func removeForReplace(root *os.Root, name string) error {
 	return nil
 }
 
+// removeAllInRoot applies a whiteout: it removes name and everything under it
+// through root, as root.RemoveAll does, even when a lower layer made name's
+// directory, or a directory inside name, read-only.
+//
+// A whiteout deletes from a lower layer, and lower layers ship read-only
+// directories: Fedora's /usr/bin is 0555. Unlinking needs write permission
+// on the directory, even for its owner, so an unprivileged pull would fail on
+// such an image. When the first attempt is refused, this opens the parent for
+// writing, as removeForReplace does, and gives the owner full permission on
+// every directory under name, which is about to go anyway. The parent's mode,
+// setuid, setgid and sticky bits included, is put back.
+//
+// Every step goes through root, so a layer cannot aim the chmod or the
+// removal at a host file by planting a symlink first.
+func removeAllInRoot(root *os.Root, name string) error {
+	err := root.RemoveAll(name)
+	if err == nil || !errors.Is(err, fs.ErrPermission) {
+		return err
+	}
+	parent := filepath.Dir(name)
+	fi, statErr := root.Stat(parent)
+	if statErr != nil {
+		return err
+	}
+	restore := fi.Mode() & (fs.ModePerm | fs.ModeSetuid | fs.ModeSetgid | fs.ModeSticky)
+	if chErr := root.Chmod(parent, restore|0o300); chErr != nil {
+		return err
+	}
+	defer func() { _ = root.Chmod(parent, restore) }()
+	_ = fs.WalkDir(root.FS(), filepath.ToSlash(name), func(p string, d fs.DirEntry, walkErr error) error {
+		// WalkDir visits a directory before reading it, so one its owner
+		// cannot read or search is opened up before the walk descends.
+		if walkErr == nil && d.IsDir() {
+			_ = root.Chmod(filepath.FromSlash(p), 0o700)
+		}
+		return nil
+	})
+	return root.RemoveAll(name)
+}
+
 // archiveName turns a tar entry name into a path relative to the rootfs root,
 // rejecting the names that are trying to leave it.
 //
@@ -563,7 +603,7 @@ func extractTarIgnoreChown(r io.Reader, rootfsDir string) error {
 					return fmt.Errorf("failed to apply opaque whiteout in %s: %w", dir, rerr)
 				}
 				for _, n := range names {
-					if err := root.RemoveAll(filepath.Join(dir, n)); err != nil {
+					if err := removeAllInRoot(root, filepath.Join(dir, n)); err != nil {
 						return fmt.Errorf("failed to apply opaque whiteout in %s: %w", dir, err)
 					}
 				}
@@ -580,7 +620,7 @@ func extractTarIgnoreChown(r io.Reader, rootfsDir string) error {
 					return fmt.Errorf("refusing whiteout entry %q: names no target", header.Name)
 				}
 				victim := filepath.Join(dir, trimmed)
-				if err := root.RemoveAll(victim); err != nil {
+				if err := removeAllInRoot(root, victim); err != nil {
 					return fmt.Errorf("failed to apply whiteout for %s: %w", victim, err)
 				}
 			}
