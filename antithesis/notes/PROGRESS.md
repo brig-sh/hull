@@ -21,6 +21,7 @@ Still to read when reached: triage/*, antithesis/faults.md.
 | 3b4c1c0f37e725677b6a2c6b2e144465-67-43 | store | 24 | high_availability | memory and parallelism now pass; hooks reached; finding 6 (commit fails behind a metadata refresh: 60 rollbacks, 22 refresh failures); 22 GB of driver logs (fixed) |
 | 2f79cd861d9d7fbd831f2a244fb163eb-67-43 | store (verify branch: tests + fixes, read-only fixture files restored) | 24 | high_availability | fixes hold: metadata readable 524x, no vanished-directory failures, no failed commits (60 before), every fixture pulls 197x. Finding 7 (holder path leaves a bare directory). Workload bugs: eventually judged leftovers while a timed-out worker still ran (24x); "not complete" log flood |
 | d76d7e28247f442a1dc7fc816860ffb4-67-43 | store (verify branch: #190-#195 after review, read-only fixtures restored) | 24 | high_availability | fixes hold: metadata readable 501x, no failed commits, no vanished-directory failures, every fixture pulls and no leftovers 187x. Instance readable/listed failed 1 of 460: workload bug (model reset on restart forgot a delete still in flight). Log limit still exceeded: per-ref messages escaped dedup |
+| 83474e7a0845dc4ce99993271729f9ee-67-43 | gateway (test branch + #196, gvisor-tap-vsock v0.9.1, no patch) | 24 | high_availability | running |
 
 ## Log
 - Phase 0 check 1 passed: nested module with replace => ../ builds linux/amd64; hegel v0.10.4, SDK v0.9.0.
