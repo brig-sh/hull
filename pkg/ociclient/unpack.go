@@ -86,6 +86,7 @@ func unpackLayerWithRetry(layer v1.Layer, rootfsDir string, index int, p *Progre
 		backoff := time.Duration(attempt) * time.Second
 		log.Warnf("layer %d: %v; retrying in %s (attempt %d/%d)",
 			index, err, backoff, attempt+1, layerAttempts)
+		hookLayerRetried(index, err)
 		p.retryLayer()
 		time.Sleep(backoff)
 	}

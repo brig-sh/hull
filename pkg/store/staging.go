@@ -111,6 +111,7 @@ func createStaging(dir string, lock func(string, bool) (*StagingLock, error)) (*
 		l, err := lock(dir, true)
 		if err != nil {
 			if os.IsNotExist(err) {
+				hookStagingRemade(dir)
 				continue
 			}
 			return nil, err
@@ -118,6 +119,7 @@ func createStaging(dir string, lock func(string, bool) (*StagingLock, error)) (*
 		if sameInode(l.f, dir) {
 			return l, nil
 		}
+		hookStagingRemade(dir)
 		_ = l.Close()
 	}
 	return nil, fmt.Errorf("failed to keep the staging directory %s: it was swept each time it was made", dir)
@@ -191,6 +193,7 @@ func (s *Store) SweepStaging() ([]string, error) {
 		case err == nil:
 			// Another sweeper got there first.
 		case errors.Is(err, ErrStagingInUse):
+			hookSweepSkippedHeld(name)
 			// A pull is using it.
 		default:
 			errs = append(errs, err)

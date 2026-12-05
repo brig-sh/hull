@@ -1,0 +1,33 @@
+# Local loop only: Go coverage builds and local SDK output.
+x-cov: &cov
+  context: ../../..
+  dockerfile: antithesis/gateway/Dockerfile
+  args: {COVERAGE: "1"}
+services:
+  gateway:
+    image: hull-gw-gateway:cov
+    build: {<<: *cov, target: gateway}
+    environment: {GOCOVERDIR: /coverage/gateway}
+    volumes: [coverage:/coverage]
+  up-allowed:
+    image: hull-gw-upstream:cov
+    build: {<<: *cov, target: upstream}
+    environment: {ANTITHESIS_SDK_LOCAL_OUTPUT: /coverage/upstream/sdk-up-allowed.jsonl}
+    volumes: [coverage:/coverage]
+  up-cidr:
+    image: hull-gw-upstream:cov
+  trap:
+    image: hull-gw-upstream:cov
+    environment: {ANTITHESIS_SDK_LOCAL_OUTPUT: /coverage/upstream/sdk-trap.jsonl}
+    volumes: [coverage:/coverage]
+  driver:
+    image: hull-gw-driver:cov
+    build: {<<: *cov, target: driver}
+    environment:
+      GOCOVERDIR: /coverage/driver
+      ANTITHESIS_SDK_LOCAL_OUTPUT: /tmp/sdk.jsonl
+      DISABLE_EVENTUALLY: ${DISABLE_EVENTUALLY-1}
+      EVENTUALLY_AFTER_SECONDS: ${EVENTUALLY_AFTER_SECONDS:-}
+    volumes: [coverage:/coverage]
+volumes:
+  coverage:

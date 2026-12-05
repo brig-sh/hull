@@ -1,0 +1,50 @@
+# hull gateway workload. See antithesis/README.md.
+name: hull-gateway
+x-build: &build
+  context: ../../..
+  dockerfile: antithesis/gateway/Dockerfile
+services:
+  gateway:
+    container_name: gateway
+    hostname: gateway
+    platform: linux/amd64
+    image: hull-gw-gateway:latest
+    build: {<<: *build, target: gateway}
+    environment:
+      DO_NOT_TRACK: "1"
+    volumes:
+      - sock:/sock
+
+  up-allowed:
+    container_name: up-allowed
+    hostname: up-allowed
+    platform: linux/amd64
+    image: hull-gw-upstream:latest
+    build: {<<: *build, target: upstream}
+    environment: {ROLE: echo, NAME: up-allowed}
+
+  up-cidr:
+    container_name: up-cidr
+    hostname: up-cidr
+    platform: linux/amd64
+    image: hull-gw-upstream:latest
+    environment: {ROLE: echo, NAME: up-cidr}
+
+  trap:
+    container_name: trap
+    hostname: trap
+    platform: linux/amd64
+    image: hull-gw-upstream:latest
+    environment: {ROLE: trap, NAME: trap}
+
+  driver:
+    container_name: driver
+    hostname: driver
+    platform: linux/amd64
+    image: hull-gw-driver:latest
+    build: {<<: *build, target: driver}
+    volumes:
+      - sock:/sock
+
+volumes:
+  sock:

@@ -201,6 +201,28 @@ jobs:
           version: v2.12.2
           working-directory: pkg/telemetry
 
+  antithesis:
+    name: antithesis workloads (linux)
+    # The Antithesis workloads are a module of their own, and the exploration
+    # hooks in hull build only with the antithesis tag, so neither the root
+    # `go test ./...` nor the lint above compiles them. Without this job a
+    # rename in pkg/store or pkg/ociclient would break the workloads unseen
+    # until someone next ran them.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: antithesis/go.mod
+
+      - name: Vet hull with the antithesis tag
+        run: go vet -tags antithesis ./pkg/store/... ./pkg/ociclient/... ./cmd/hull/...
+
+      - name: Vet the workloads
+        working-directory: antithesis
+        run: go vet ./...
+
   urunc-keys:
     name: urunc keys module (linux)
     # internal/urunckeys is a module of its own, which `go test ./...` and the

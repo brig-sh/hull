@@ -1,0 +1,3 @@
+#!/bin/sh
+# The driver runs as uid 1000, so the marker lives where it can be made.
+touch /tmp/workload-active

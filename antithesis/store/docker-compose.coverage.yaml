@@ -1,0 +1,27 @@
+# Local loop only: Go coverage builds and local SDK output. Not part of the
+# config directory, so it never reaches Antithesis.
+x-cov: &cov
+  args:
+    COVERAGE: "1"
+services:
+  registry:
+    image: hull-store-registry:cov
+    build: {context: ../../.., dockerfile: antithesis/store/Dockerfile, target: registry, <<: *cov}
+    environment: {GOCOVERDIR: /coverage/registry}
+    volumes: [coverage:/coverage]
+  storehost:
+    image: hull-store-storehost:cov
+    build: {context: ../../.., dockerfile: antithesis/store/Dockerfile, target: storehost, <<: *cov}
+    environment: {GOCOVERDIR: /coverage/storehost}
+    volumes: [coverage:/coverage]
+  driver:
+    image: hull-store-driver:cov
+    build: {context: ../../.., dockerfile: antithesis/store/Dockerfile, target: driver, <<: *cov}
+    environment:
+      GOCOVERDIR: /coverage/driver
+      ANTITHESIS_SDK_LOCAL_OUTPUT: /tmp/sdk.jsonl
+      DISABLE_EVENTUALLY: ${DISABLE_EVENTUALLY-1}
+      EVENTUALLY_AFTER_SECONDS: ${EVENTUALLY_AFTER_SECONDS:-}
+    volumes: [coverage:/coverage]
+volumes:
+  coverage:

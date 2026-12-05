@@ -5,6 +5,7 @@ go 1.26.11
 godebug multipathtcp=0
 
 require (
+	github.com/antithesishq/antithesis-sdk-go v0.9.0
 	github.com/brig-sh/hull/pkg/telemetry v0.0.0-00010101000000-000000000000
 	github.com/compose-spec/compose-go/v2 v2.14.0
 	github.com/containerd/containerd/v2 v2.4.2
@@ -68,7 +69,6 @@ require (
 	github.com/insomniacslk/dhcp v0.0.0-20240710054256-ddd8a41251c9 // indirect
 	github.com/jackpal/gateway v1.2.0 // indirect
 	github.com/klauspost/compress v1.20.3 // indirect
-	github.com/kr/text v0.2.0 // indirect
 	github.com/mattn/go-colorable v0.1.16 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
 	github.com/mattn/go-shellwords v1.0.13 // indirect
