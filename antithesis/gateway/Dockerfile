@@ -8,21 +8,23 @@ COPY antithesis/go.mod antithesis/go.sum antithesis/
 RUN --mount=type=cache,target=/go/pkg/mod go mod download && cd antithesis && go mod download
 COPY . .
 # FINDINGS.md 5: gvisor-tap-vsock v0.8.9 crashes the gateway when a frame is
-# sent to a member that was just disconnected. With PATCH_GTV set, hull is
-# built against v0.8.9 with upstream's guard (v0.9.1) applied, so runs can
-# explore past that known crash. Set PATCH_GTV= to test hull as shipped.
+# sent to a member that was just disconnected. With PATCH_GTV set and an
+# unguarded switch in the module hull builds against, hull is built against a
+# copy with upstream's guard (v0.9.1) applied, so runs can explore past that
+# known crash. A hull that already has the guard, from #194's fork or from
+# v0.9.1, is built as is. Set PATCH_GTV= to test hull as shipped.
 ARG PATCH_GTV=1
 RUN --mount=type=cache,target=/go/pkg/mod \
-    if [ -n "$PATCH_GTV" ]; then \
-      d=$(go list -m -f '{{.Dir}}' github.com/containers/gvisor-tap-vsock) && \
+    d=$(go list -m -f '{{if .Replace}}{{.Replace.Dir}}{{else}}{{.Dir}}{{end}}' github.com/containers/gvisor-tap-vsock) && \
+    if [ -n "$PATCH_GTV" ] && grep -q '^		conn := e.conns\[id\]$' "$d/pkg/tap/switch.go"; then \
       cp -r "$d" /gtv && chmod -R u+w /gtv && \
-      grep -q '^		conn := e.conns\[id\]$' /gtv/pkg/tap/switch.go && \
       sed -i 's/^		conn := e.conns\[id\]$/		conn, ok := e.conns[id]\n		if !ok {\n			return nil\n		}/' /gtv/pkg/tap/switch.go && \
       grep -q 'conn, ok := e.conns\[id\]' /gtv/pkg/tap/switch.go && \
-      go mod edit -replace github.com/containers/gvisor-tap-vsock=/gtv; \
+      go mod edit -replace github.com/containers/gvisor-tap-vsock=/gtv && \
+      echo "gvisor-tap-vsock switch guard applied"; \
+    else \
+      echo "gvisor-tap-vsock switch built as is"; \
     fi
-# netgo keeps the pure-Go resolver the gateway uses; antithesis compiles
-# hull's exploration hooks (antithesis_on.go).
 ENV CGO_ENABLED=1 ANTITHESIS_INSTRUMENT=github.com/brig-sh/hull GOFLAGS=-tags=netgo,antithesis
 ARG COVERAGE=
 # hull itself.
