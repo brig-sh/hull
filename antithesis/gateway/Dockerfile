@@ -27,8 +27,13 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     fi
 ENV CGO_ENABLED=1 ANTITHESIS_INSTRUMENT=github.com/brig-sh/hull GOFLAGS=-tags=netgo,antithesis
 ARG COVERAGE=
-# hull itself.
+# hull itself, with coverage but no assertion catalog. The binary carries
+# the store and pull hooks too, which this workload never reaches; cataloged,
+# each would fail its run as never reached. Uncataloged, a hook reports only
+# when it is hit. (ANTITHESIS_EXCLUDE would be the narrower tool, but the
+# instrumentor panics with it.)
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    export ANTITHESIS_SKIP_CATALOG=true && \
     mkdir -p /out && \
     if [ -n "$COVERAGE" ]; then \
       ANTITHESIS_SKIP_COVERAGE=true go build -p 2 -toolexec=antithesis-go-toolexec -cover -covermode=atomic \
