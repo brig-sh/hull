@@ -689,6 +689,8 @@ func (s *Store) DeleteInstance(id string) error {
 	defer s.mu.Unlock()
 
 	instanceDir := filepath.Join(s.rootDir, "instances", id)
+	// A bundle can hold a clone of an image rootfs, read-only directories
+	// and all.
 	return RemoveTree(instanceDir)
 }
 
