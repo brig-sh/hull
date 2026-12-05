@@ -595,6 +595,36 @@ func TestPullKeepsAnIncompleteImageALiveInstanceHolds(t *testing.T) {
 	}
 }
 
+// A live instance record can name an image that is not on disk at all: it
+// was removed with rmi --force, or never pulled here. There is nothing of the
+// instance's to keep, so the pull publishes its copy. It used to keep "the
+// image they have" anyway, leave images/<digest> holding only image.json,
+// and report success, and every later pull did the same.
+func TestPullPublishesAnImageALiveHolderNamesButLacks(t *testing.T) {
+	ref := testRegistry(t, "hello from the test layer")
+	c, s := newClient(t)
+	first, err := c.Pull(context.Background(), ref)
+	if err != nil {
+		t.Fatalf("first Pull: %v", err)
+	}
+	if err := s.DeleteImage(first.Digest); err != nil {
+		t.Fatalf("DeleteImage: %v", err)
+	}
+	if _, err := s.CreateInstance("holder"); err != nil {
+		t.Fatalf("CreateInstance: %v", err)
+	}
+	if err := s.SaveInstance(&store.InstanceState{ID: "holder", ImageDigest: first.Digest, Status: "running"}); err != nil {
+		t.Fatalf("SaveInstance: %v", err)
+	}
+
+	if _, err := c.Pull(context.Background(), ref); err != nil {
+		t.Fatalf("second Pull: %v", err)
+	}
+	if !s.ImageComplete(first.Digest) {
+		t.Error("the pull reported success but left no usable image for the digest a live instance names")
+	}
+}
+
 // The store cannot tell a VMM from a recycled pid, so hull wires in the
 // check rmi uses. A record left at "running" by a death must not pin an
 // incomplete image forever: with the caller's check saying it is dead, the
