@@ -42,6 +42,12 @@ Properties:
 - Once faults stop: every fixture pulls and is complete, a sweep succeeds and
   leaves no staging directories, and the store lock is free.
 
+Known cost: the store run exceeds Antithesis's "Logging output was limited"
+property (about 20 GB in 24 compute hours). The driver's own logging is
+rate-limited; the volume comes from one short-lived worker process per
+operation, each starting the SDK. That design is what lets a kill land inside
+a single "hull command".
+
 Power loss is out of scope: hull syncs only `state.json`, so the storehost
 wipes its store at boot rather than judge what a restart left.
 
