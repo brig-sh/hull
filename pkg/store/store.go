@@ -342,6 +342,13 @@ func WriteImageMetadata(dir string, metadata *ImageMetadata) error {
 		_ = tmp.Close()
 		return fmt.Errorf("failed to write image metadata: %w", err)
 	}
+	// Durability before visibility, as in SaveInstance: a rename that lands
+	// before the bytes do leaves an empty image.json after a crash, and
+	// prune deletes an image whose metadata it cannot read.
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("failed to write image metadata: %w", err)
+	}
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("failed to write image metadata: %w", err)
 	}
