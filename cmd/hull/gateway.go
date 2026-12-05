@@ -599,15 +599,69 @@ func recvFD(conn *net.UnixConn) (int, error) {
 // a wedged-but-live gateway can still read as stale. Narrowing "unreachable"
 // to "refused" does not make dialling a sound liveness test.
 func claimUnixSocket(path string) (net.Listener, error) {
+	// Deciding a socket is stale, removing it and binding a new one are three
+	// steps, and two gateways starting together on a crashed one's socket
+	// could interleave them: the second removed the socket the first had just
+	// bound, and both ended up listening, the first on a path nobody could
+	// reach. The claim lock makes the three steps one, and is held for as long
+	// as the listener is open.
+	lock, err := lockSocketClaim(path)
+	if err != nil {
+		return nil, err
+	}
 	if err := clearStaleUnixSocket("gateway", path,
 		"move the store to a shorter path (--store-dir) or use a shorter instance name"); err != nil {
+		unlockSocketClaim(lock)
 		return nil, err
 	}
 	l, err := net.Listen("unix", path)
 	if err != nil {
+		unlockSocketClaim(lock)
 		return nil, fmt.Errorf("failed to listen on %s: %w", path, err)
 	}
-	return l, nil
+	return &claimedListener{UnixListener: l.(*net.UnixListener), lock: lock}, nil
+}
+
+// claimedListener is a listener on a socket this process claimed. It holds
+// the claim's lock until it is closed.
+type claimedListener struct {
+	*net.UnixListener
+	lock *os.File
+}
+
+// Close closes the listener, which removes the socket, and only then gives up
+// the claim, so the next claimant finds the path free.
+func (l *claimedListener) Close() error {
+	err := l.UnixListener.Close()
+	unlockSocketClaim(l.lock)
+	return err
+}
+
+// lockSocketClaim takes an exclusive lock on a file beside path, the socket's
+// claim. The lock goes with the process, so a crashed gateway leaves nothing
+// to clean up, and the file itself is never removed: removing it would let a
+// claimant lock a new file while another still holds the old one.
+func lockSocketClaim(path string) (*os.File, error) {
+	f, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("cannot lock the gateway socket %s: %w", path, bareErr(err))
+	}
+	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		_ = f.Close()
+		if errors.Is(err, unix.EWOULDBLOCK) {
+			return nil, fmt.Errorf("socket %s is in use by a running gateway", path)
+		}
+		return nil, fmt.Errorf("cannot lock the gateway socket %s: %w", path, err)
+	}
+	return f, nil
+}
+
+func unlockSocketClaim(f *os.File) {
+	if f == nil {
+		return
+	}
+	_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
+	_ = f.Close()
 }
 
 // claimOwnerOnlyUnixSocket claims path the way claimUnixSocket does, and
