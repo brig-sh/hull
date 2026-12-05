@@ -16,6 +16,7 @@ package netgw
 
 import (
 	"gvisor.dev/gvisor/pkg/buffer"
+	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/checksum"
 	"gvisor.dev/gvisor/pkg/tcpip/header"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
@@ -43,6 +44,11 @@ func answerEcho(s *stack.Stack) func(stack.TransportEndpointID, *stack.PacketBuf
 		if req.Type() != header.ICMPv4Echo {
 			return true
 		}
+		// gVisor hands an echo request on whatever its checksum; a corrupt
+		// one gets no reply, as before.
+		if checksum.Checksum(hdr, pkt.Data().Checksum()) != 0xffff {
+			return true
+		}
 		data := pkt.Data().ToBuffer()
 		payload := data.Flatten()
 		data.Release()
@@ -55,8 +61,14 @@ func answerEcho(s *stack.Stack) func(stack.TransportEndpointID, *stack.PacketBuf
 		copy(reply.Payload(), payload)
 		reply.SetChecksum(^checksum.Checksum(reply, 0))
 
-		// The reply comes from the address the guest pinged.
-		route, err := s.FindRoute(pkt.NICID, id.LocalAddress, id.RemoteAddress, header.IPv4ProtocolNumber, false)
+		// The reply comes from the address the guest pinged, or from the
+		// gateway for a broadcast or multicast ping, as gVisor does: a reply
+		// from a broadcast address is one the guest would discard.
+		local := id.LocalAddress
+		if pkt.NetworkPacketInfo.LocalAddressBroadcast || header.IsV4MulticastAddress(local) {
+			local = tcpip.Address{}
+		}
+		route, err := s.FindRoute(pkt.NICID, local, id.RemoteAddress, header.IPv4ProtocolNumber, false)
 		if err != nil {
 			return true
 		}
@@ -67,7 +79,7 @@ func answerEcho(s *stack.Stack) func(stack.TransportEndpointID, *stack.PacketBuf
 		})
 		defer out.DecRef()
 		out.TransportProtocolNumber = header.ICMPv4ProtocolNumber
-		_ = route.WritePacket(stack.NetworkHeaderParams{Protocol: header.ICMPv4ProtocolNumber, TTL: 64, TOS: 0}, out)
+		_ = route.WritePacket(stack.NetworkHeaderParams{Protocol: header.ICMPv4ProtocolNumber, TTL: route.DefaultTTL(), TOS: 0}, out)
 		return true
 	}
 }
