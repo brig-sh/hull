@@ -33,10 +33,9 @@ type Result struct {
 	Refused bool     `json:"refused,omitempty"`
 	Removed []string `json:"removed,omitempty"`
 	Error   string   `json:"error,omitempty"`
-	// NotFound and Exists classify errors the driver's model treats as
-	// ordinary outcomes rather than failures.
+	// NotFound classifies an error the driver's model treats as an
+	// ordinary outcome rather than a failure.
 	NotFound bool `json:"notFound,omitempty"`
-	Exists   bool `json:"exists,omitempty"`
 }
 
 func main() {
@@ -56,7 +55,6 @@ func run(args []string) (res Result) {
 		return Result{
 			Error:    err.Error(),
 			NotFound: errors.Is(err, store.ErrImageNotFound) || errors.Is(err, store.ErrInstanceNotFound),
-			Exists:   errors.Is(err, store.ErrInstanceExists),
 		}
 	}
 	need := func(n int) bool { return len(args) == n+1 }

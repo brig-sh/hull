@@ -144,3 +144,9 @@ The total is 300.
 - pkg/store/staging.go
 - cmd/hull/gateway.go
 - internal/netgw/egress.go
+
+## Deferred
+
+- Guarantee 3's "concurrent `CreateInstance` of one id succeeds exactly once"
+  is not asserted. The driver treats a create that loses the race like any
+  other failure; asserting it needs the driver to group overlapping creates.

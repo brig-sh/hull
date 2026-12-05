@@ -77,17 +77,16 @@ type slot struct {
 }
 
 type workload struct {
-	slots   []*slot
-	addrs   map[string]netip.Addr // upstream name -> address, from Docker's DNS
-	fwdMu   map[int]*sync.Mutex
+	slots []*slot
+	addrs map[string]netip.Addr // upstream name -> address, from Docker's DNS
+	fwdMu map[int]*sync.Mutex
 	// fwdAmbiguous is, per port, until when a request with an unknown
 	// outcome may still land: a timed-out POST or DELETE can be carried out
 	// later, for instance when a paused gateway resumes.
 	// The map is filled once at start and only read after; each entry is
 	// written through its pointer, under that port's lock.
 	fwdAmbiguous map[int]*time.Time
-	evMu    sync.RWMutex
-	pending sync.WaitGroup
+	evMu         sync.RWMutex
 }
 
 func main() {

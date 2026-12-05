@@ -65,6 +65,6 @@ CMD ["/usr/local/bin/gw-upstream"]
 
 FROM base AS driver
 COPY --from=build /out/gw-driver /usr/local/bin/
-COPY antithesis/store/first_start_workload /opt/antithesis/test/v1/main/first_start_workload
+COPY antithesis/gateway/first_start_workload /opt/antithesis/test/v1/main/first_start_workload
 RUN chmod 755 /opt/antithesis/test/v1/main/first_start_workload
 CMD ["/usr/local/bin/gw-driver"]

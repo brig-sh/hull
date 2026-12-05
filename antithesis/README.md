@@ -69,6 +69,12 @@ stack whose link is the gateway's QEMU stream socket.
 - `trap`: a destination no rule allows. Any TCP connection or UDP datagram
   that reaches it fails `a guest's traffic reaches a destination the egress
   policy denies`.
+- `up-allowed`, `up-cidr` and `trap` are kept out of container faults
+  (`scripts/launch.sh`). A restarted container comes back on a new address,
+  and the gateway's cidr rule and the driver's view of which address is the
+  trap are fixed at start, so the trap property is sound only while these
+  addresses hold. Partitions and faults on the gateway still cut it off from
+  them.
 - `driver`: three guests that attach and detach, resolve names through the
   gateway, connect out, try the trap, and publish, withdraw and use host
   forwards into themselves through the gateway's API.

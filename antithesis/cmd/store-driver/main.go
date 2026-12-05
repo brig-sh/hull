@@ -133,7 +133,6 @@ type opResponse struct {
 		Removed  []string `json:"removed"`
 		Error    string   `json:"error"`
 		NotFound bool     `json:"notFound"`
-		Exists   bool     `json:"exists"`
 	} `json:"result"`
 	Stderr string `json:"stderr"`
 }
@@ -146,7 +145,7 @@ type workload struct {
 	nextID atomic.Int64
 	// agentRunning is how many workers the agent last said were running.
 	agentRunning atomic.Int64
-	seq    atomic.Int64
+	seq          atomic.Int64
 
 	mu       sync.Mutex
 	epoch    string

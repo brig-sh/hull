@@ -51,8 +51,10 @@ func (e Entry) String() string {
 		return fmt.Sprintf("file size=%d sha256=%.12s", e.Size, e.SHA256)
 	case Symlink:
 		return "symlink -> " + e.Target
-	default:
+	case Dir:
 		return "dir"
+	default:
+		return fmt.Sprintf("unexpected file type %q", byte(e.Kind))
 	}
 }
 

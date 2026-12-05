@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build, validate and launch the store workload on Antithesis.
+# Build, validate and launch the gateway workload on Antithesis.
 #
 #   scripts/launch.sh <max-compute-hours> [fault-tolerance] [description]
 #
