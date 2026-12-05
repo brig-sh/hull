@@ -303,16 +303,25 @@ func (c *Client) PullPlatform(ctx context.Context, ref, platformStr string) (*Pu
 	if err != nil {
 		return nil, err
 	}
+	kept := false
 	if len(holders) > 0 {
-		log.Warnf("image %s is in use by instances %s, so the image they have is kept as is; "+
-			"stop them and use `hull rmi --force`, or remove them with `hull rm --force`, then pull again",
-			digestStr, strings.Join(holders, ", "))
 		// The image on disk is theirs; the metadata only records what this
-		// pull resolved, as the early skip above records it.
-		if _, err := c.store.SaveImage(digestStr, metadata); err != nil {
+		// pull resolved, as the early skip above records it. A record can
+		// name an image that is not on disk at all, removed with rmi --force
+		// or never pulled here: then there is nothing of theirs to keep, and
+		// this pull's copy is published.
+		err := c.store.RefreshImage(digestStr, metadata)
+		switch {
+		case err == nil:
+			kept = true
+			log.Warnf("image %s is in use by instances %s, so the image they have is kept as is; "+
+				"stop them and use `hull rmi --force`, or remove them with `hull rm --force`, then pull again",
+				digestStr, strings.Join(holders, ", "))
+		case !errors.Is(err, store.ErrImageNotFound):
 			return nil, fmt.Errorf("failed to refresh image metadata: %w", err)
 		}
-	} else {
+	}
+	if !kept {
 		// Publish by swapping directories, under the store lock; see
 		// CommitImage for why neither half is optional, and why it takes
 		// the staging lock to release it itself.
