@@ -1,8 +1,8 @@
 # Findings
 
 Defects the Antithesis workloads found in hull, with how each was confirmed.
-Each finding has a fix PR with a regression test: #190 (3 and 6), #191 (1),
-#192 (2), #193 (4) and #194 (5).
+Each finding has a fix PR with a regression test: #190 (3, 6 and 7), #191
+(1), #192 (2), #193 (4), and #194 (5) with #196 to follow it.
 Each entry says which platform it was reproduced on. The workloads run hull's
 Linux build, but the store and unpack code below has no build tag, so it is
 the code macOS runs too.
@@ -239,6 +239,20 @@ directory aside and then the staging directory into place
 
 The next pull repairs the store, so nothing is lost for good but the work.
 `hull rmi` racing a refresh leaves the same bare directory (finding 3).
+
+## 7. A pull that a live holder blocks leaves no image and reports success
+
+**Status:** found in the fix-verification run
+`2f79cd861d9d7fbd831f2a244fb163eb-67-43`, where the driver logged published
+image directories that were not complete hundreds of times. Fix: #190.
+
+When an instance record that looks live names the pulled digest, the pull
+keeps "the image they have" and discards its own copy
+(`pkg/ociclient/client.go:304`). If the image is not on disk at all, removed
+with `rmi --force` or never pulled on this machine, `SaveImage` created
+`images/<digest>` holding only `image.json`, and the pull reported success.
+Every later pull did the same, so the image could not be pulled while the
+record stood, and `ListImages` listed it with no rootfs.
 
 ## Workload consequence
 

@@ -144,6 +144,8 @@ func (r *opResponse) ok() bool { return !r.Killed && r.Exit == 0 && r.Result.Err
 type workload struct {
 	set    *fixtures.Set
 	nextID atomic.Int64
+	// agentRunning is how many workers the agent last said were running.
+	agentRunning atomic.Int64
 	seq    atomic.Int64
 
 	mu       sync.Mutex
@@ -178,11 +180,15 @@ func (w *workload) agentEpoch(timeout time.Duration) (string, error) {
 		return "", err
 	}
 	defer resp.Body.Close()
-	var h struct{ Epoch string }
+	var h struct {
+		Epoch   string
+		Running int
+	}
 	if err := json.NewDecoder(resp.Body).Decode(&h); err != nil {
 		return "", err
 	}
 	w.noteEpoch(h.Epoch)
+	w.agentRunning.Store(int64(h.Running))
 	return h.Epoch, nil
 }
 

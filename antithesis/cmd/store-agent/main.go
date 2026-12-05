@@ -71,7 +71,10 @@ func main() {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]string{"epoch": a.epoch})
+		a.mu.Lock()
+		running := len(a.procs)
+		a.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{"epoch": a.epoch, "running": running})
 	})
 	mux.HandleFunc("POST /op", a.handleOp)
 	mux.HandleFunc("POST /kill", a.handleKill)

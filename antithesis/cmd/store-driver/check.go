@@ -208,7 +208,7 @@ func (w *workload) checkImages(wait bool) (checked int) {
 		assert.Always(img != nil, "every published image directory names a fixture digest", map[string]any{"name": name})
 		if img == nil || !s.ImageComplete(name) {
 			if img != nil {
-				log.Printf("published image %s is not complete", name)
+				logChange("incomplete "+name, "published image %s is not complete", name)
 			}
 			continue
 		}
@@ -372,10 +372,17 @@ func (w *workload) eventually() {
 	for len(w.inflightOps()) > 0 && time.Now().Before(deadline) {
 		time.Sleep(200 * time.Millisecond)
 	}
-	if n := len(w.inflightOps()); n > 0 {
-		log.Printf("eventually: %d operations still running; killing them", n)
+	// A worker can outlive the driver's request for it: the request times
+	// out, and the worker carries on, holding its staging directory. Kill
+	// every worker the agent still runs, and wait until none are left, so
+	// the sweep below judges a quiet store.
+	w.kill(-1)
+	for time.Now().Before(deadline) {
+		if _, err := w.agentEpoch(2 * time.Second); err == nil && w.agentRunning.Load() == 0 {
+			break
+		}
 		w.kill(-1)
-		time.Sleep(time.Second)
+		time.Sleep(200 * time.Millisecond)
 	}
 
 	// Instance records keep incomplete images incomplete through a pull, so
