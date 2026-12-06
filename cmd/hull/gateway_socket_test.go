@@ -379,7 +379,7 @@ func TestClaimOwnerOnlyUnixSocketStagesNothingPermanent(t *testing.T) {
 		t.Fatalf("read %s: %v", dir, err)
 	}
 	for _, e := range entries {
-		if e.Name() != filepath.Base(path) && e.Name() != filepath.Base(path)+".lock" {
+		if e.Name() != filepath.Base(path) && e.Name() != filepath.Base(path)+socketClaimSuffix {
 			t.Fatalf("%s left behind in %s", e.Name(), dir)
 		}
 	}
