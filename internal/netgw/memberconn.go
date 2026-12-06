@@ -104,8 +104,10 @@ func (c *memberConn) Close() error {
 }
 
 // writeQueue writes the queued frames in order until the member is closed.
-// ENOBUFS means the socket is full for now, so the same frame is written
-// again. Any other error means the connection is gone.
+// ENOBUFS means the socket is full for now, so the rest of the frame is
+// written again: a write can take part of a frame before it fails, and
+// writing those bytes twice repeats a stream protocol's length prefix and
+// breaks its framing. Any other error means the connection is gone.
 func (c *memberConn) writeQueue() {
 	for {
 		select {
@@ -113,7 +115,10 @@ func (c *memberConn) writeQueue() {
 			return
 		case frame := <-c.queue:
 			for {
-				_, err := c.Conn.Write(frame)
+				n, err := c.Conn.Write(frame)
+				if n > 0 && n <= len(frame) {
+					frame = frame[n:]
+				}
 				if err == nil {
 					break
 				}
