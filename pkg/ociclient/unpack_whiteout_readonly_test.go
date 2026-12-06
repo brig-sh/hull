@@ -118,7 +118,7 @@ func TestWhiteoutOfASymlinkUnderReadOnlyDirectory(t *testing.T) {
 	lower := headerLayer(t,
 		&tar.Header{Name: "usr/", Typeflag: tar.TypeDir, Mode: 0o755},
 		&tar.Header{Name: "usr/libexec/", Typeflag: tar.TypeDir, Mode: 0o755},
-		&tar.Header{Name: "usr/libexec/x11/", Typeflag: tar.TypeDir, Mode: 0o2755},
+		&tar.Header{Name: "usr/libexec/x11/", Typeflag: tar.TypeDir, Mode: 0o2555},
 		&tar.Header{Name: "usr/libexec/x11/f", Typeflag: tar.TypeReg, Mode: 0o644},
 		&tar.Header{Name: "usr/bin/", Typeflag: tar.TypeDir, Mode: 0o555},
 		&tar.Header{Name: "usr/bin/x11", Typeflag: tar.TypeSymlink, Linkname: "../libexec/x11"},
@@ -136,7 +136,7 @@ func TestWhiteoutOfASymlinkUnderReadOnlyDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := fi.Mode() & (os.ModePerm | os.ModeSetgid); got != 0o755|os.ModeSetgid {
+	if got := fi.Mode() & (os.ModePerm | os.ModeSetgid); got != 0o555|os.ModeSetgid {
 		t.Errorf("the whiteout of a link changed the mode of what it points at to %v", got)
 	}
 }
@@ -158,12 +158,20 @@ func TestLinkReplacesAFileUnderReadOnlyDirectory(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		upper *tar.Header
-		check func(os.FileInfo) bool
+		check func(t *testing.T, dir string, fi os.FileInfo) bool
 	}{
 		{"symlink", &tar.Header{Name: "usr/bin/sh", Typeflag: tar.TypeSymlink, Linkname: "bash"},
-			func(fi os.FileInfo) bool { return fi.Mode()&os.ModeSymlink != 0 }},
+			func(_ *testing.T, _ string, fi os.FileInfo) bool { return fi.Mode()&os.ModeSymlink != 0 }},
+		// The lower layer's sh is already a regular file, so only sharing
+		// bash's inode shows the link was made.
 		{"hard link", &tar.Header{Name: "usr/bin/sh", Typeflag: tar.TypeLink, Linkname: "usr/bin/bash"},
-			func(fi os.FileInfo) bool { return fi.Mode().IsRegular() }},
+			func(t *testing.T, dir string, fi os.FileInfo) bool {
+				bash, err := os.Lstat(filepath.Join(dir, "usr/bin/bash"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return fi.Mode().IsRegular() && os.SameFile(fi, bash)
+			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "rootfs")
@@ -175,7 +183,7 @@ func TestLinkReplacesAFileUnderReadOnlyDirectory(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !tc.check(fi) {
+			if !tc.check(t, dir, fi) {
 				t.Errorf("usr/bin/sh is %v after the upper layer replaced it", fi.Mode())
 			}
 			bin, err := os.Stat(filepath.Join(dir, "usr/bin"))
