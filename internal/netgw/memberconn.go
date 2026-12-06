@@ -24,10 +24,16 @@ import (
 )
 
 // memberQueueFrames is how many frames wait for a member that is slow to
-// read. At the default MTU that is about 390 KiB per member. A member that
-// falls further behind loses the frames that do not fit, as a full NIC
-// queue would.
+// read. A member that falls further behind loses the frames that do not fit,
+// as a full NIC queue would. Write drops a frame longer than the MTU plus
+// memberFrameOverhead, so a member holds at most 256 frames of that size:
+// 256 x 1522 bytes, about 381 KiB, at the gateway's MTU of 1500.
 const memberQueueFrames = 256
+
+// memberFrameOverhead is what a write to a member carries beyond the MTU: the
+// 14-byte Ethernet header, a 4-byte 802.1Q tag a guest may add, and the
+// longest length prefix a stream protocol puts in front, QEMU's 4 bytes.
+const memberFrameOverhead = 14 + 4 + 4
 
 // memberRetryWait is how long the writer waits before it writes again into a
 // socket that answered ENOBUFS.
@@ -60,16 +66,20 @@ const memberRetryWait = time.Millisecond
 type memberConn struct {
 	net.Conn
 	queue     chan []byte
+	maxFrame  int
 	done      chan struct{}
 	closeOnce sync.Once
 	dropped   atomic.Uint64
 }
 
-func newMemberConn(conn net.Conn) *memberConn {
+// newMemberConn wraps conn for the switch. A write longer than maxFrame bytes
+// is dropped; a maxFrame of 0 drops none.
+func newMemberConn(conn net.Conn, maxFrame int) *memberConn {
 	c := &memberConn{
-		Conn:  conn,
-		queue: make(chan []byte, memberQueueFrames),
-		done:  make(chan struct{}),
+		Conn:     conn,
+		queue:    make(chan []byte, memberQueueFrames),
+		maxFrame: maxFrame,
+		done:     make(chan struct{}),
 	}
 	go c.writeQueue()
 	return c
@@ -77,11 +87,19 @@ func newMemberConn(conn net.Conn) *memberConn {
 
 // Write queues a copy of b, because the switch reuses its buffer once Write
 // returns. It never blocks and never fails.
+//
+// A frame longer than maxFrame is dropped, as a NIC drops one over its MTU.
+// The switch takes a frame of whatever length its sender's prefix gives, and
+// a frame queued for every member is a copy held for each of them.
 func (c *memberConn) Write(b []byte) (int, error) {
 	select {
 	case <-c.done:
 		return len(b), nil
 	default:
+	}
+	if c.maxFrame > 0 && len(b) > c.maxFrame {
+		c.dropped.Add(1)
+		return len(b), nil
 	}
 	frame := append([]byte(nil), b...)
 	select {

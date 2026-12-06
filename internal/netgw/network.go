@@ -101,6 +101,8 @@ type Network struct {
 	egressRefresh time.Duration
 	diverts       *diverts
 	members       memberSet
+	// maxMemberFrame is the longest write a member takes, 0 for no limit.
+	maxMemberFrame int
 }
 
 func New(cfg Config) (*Network, error) {
@@ -134,14 +136,15 @@ func New(cfg Config) (*Network, error) {
 	}
 
 	return &Network{
-		stack:         s,
-		networkSwitch: networkSwitch,
-		ipPool:        ipPool,
-		forwards:      fwd,
-		egress:        cfg.Egress,
-		resolver:      upstreamResolver(cfg),
-		egressRefresh: cfg.EgressRefresh,
-		diverts:       divs,
+		stack:          s,
+		networkSwitch:  networkSwitch,
+		ipPool:         ipPool,
+		forwards:       fwd,
+		egress:         cfg.Egress,
+		resolver:       upstreamResolver(cfg),
+		egressRefresh:  cfg.EgressRefresh,
+		diverts:        divs,
+		maxMemberFrame: maxMemberFrame(cfg.MTU),
 	}, nil
 }
 
@@ -193,7 +196,16 @@ func (n *Network) accept(ctx context.Context, conn net.Conn, protocol gvntypes.P
 	id := n.members.add(string(protocol))
 	defer n.members.remove(id)
 	// See memberConn for why the switch never writes to the member itself.
-	return n.networkSwitch.Accept(ctx, newMemberConn(conn), protocol)
+	return n.networkSwitch.Accept(ctx, newMemberConn(conn, n.maxMemberFrame), protocol)
+}
+
+// maxMemberFrame is the longest write a member takes on a network of the
+// given MTU. An MTU of 0 sets no limit.
+func maxMemberFrame(mtu int) int {
+	if mtu <= 0 {
+		return 0
+	}
+	return mtu + memberFrameOverhead
 }
 
 // forgetDeparted drops the ARP entries that point at a MAC no member holds.
