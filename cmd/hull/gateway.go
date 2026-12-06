@@ -864,6 +864,7 @@ func clearStaleUnixSocket(what, path, remedy string) error {
 		// ours to clear. Linux refuses a connection to a path that holds
 		// a file other than a socket with ECONNREFUSED too, so only a
 		// socket is removed: the path may be a file of the user's.
+		staleSocketFound(path)
 		info, statErr := os.Lstat(path)
 		if statErr != nil && !errors.Is(statErr, fs.ErrNotExist) {
 			return fmt.Errorf("cannot tell whether %s is a stale socket: %w", path, statErr)
@@ -884,6 +885,11 @@ func clearStaleUnixSocket(what, path, remedy string) error {
 	}
 	return nil
 }
+
+// staleSocketFound runs once clearStaleUnixSocket has found nobody listening
+// at path, before it removes the socket. Tests replace it to run a second
+// claimant in that gap.
+var staleSocketFound = func(string) {}
 
 // qemuGatewaySock derives the QEMU stream socket path from the control
 // socket path — the one place this convention lives.

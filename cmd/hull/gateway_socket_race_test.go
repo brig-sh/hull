@@ -16,79 +16,102 @@
 package main
 
 import (
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"golang.org/x/sys/unix"
 )
 
-// Two gateways starting together on a crashed gateway's socket must not both
-// end up listening: the second used to find the socket stale too, unlink the
-// first one's fresh socket, and bind its own, leaving the first serving a
-// path nobody could reach.
-func TestClaimUnixSocketConcurrentClaimsOfAStaleSocket(t *testing.T) {
-	dir := shortSocketDir(t)
-	for i := range 300 {
-		path := socketPath(t, dir, "race.sock")
-		staleSocketFile(t, path)
-		var wg sync.WaitGroup
-		got := make([]net.Listener, 2)
-		for g := range 2 {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				got[g], _ = claimUnixSocket(path)
-			}()
-		}
-		wg.Wait()
-		won := 0
-		for _, l := range got {
-			if l != nil {
-				won++
-			}
-		}
-		for _, l := range got {
-			if l != nil {
-				_ = l.Close()
-			}
-		}
-		if won != 1 {
-			t.Fatalf("attempt %d: %d of 2 concurrent claims of one stale socket succeeded, want exactly 1", i, won)
-		}
-	}
+// claimants are the two ways a gateway claims a socket.
+var claimants = []struct {
+	name  string
+	claim func(string) (net.Listener, error)
+}{
+	{"gateway", claimUnixSocket},
+	{"API", claimOwnerOnlyUnixSocket},
 }
 
-// The API socket's claim is serialized the same way.
-func TestClaimOwnerOnlyUnixSocketConcurrentClaimsOfAStaleSocket(t *testing.T) {
-	dir := shortSocketDir(t)
-	for i := range 300 {
-		path := socketPath(t, dir, "api.sock")
-		_ = os.Remove(path) // the gateway removes the API socket, not Close
-		staleSocketFile(t, path)
-		var wg sync.WaitGroup
-		got := make([]net.Listener, 2)
-		for g := range 2 {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				got[g], _ = claimOwnerOnlyUnixSocket(path)
-			}()
-		}
-		wg.Wait()
-		won := 0
-		for _, l := range got {
-			if l != nil {
-				won++
-				_ = l.Close()
+// Two gateways starting together on a crashed gateway's socket must not both
+// end up listening. Without the claim the second could find the socket stale
+// too, wait while the first removed it and bound its own, and then unlink
+// the first one's fresh socket and bind in its place, leaving the first
+// serving a path nobody could reach. The test holds the claimants in exactly
+// that order: whichever finds the socket stale first waits for the other to
+// find it stale too (or to give up), and the second waits for the first to
+// return before it removes anything.
+func TestConcurrentClaimsOfAStaleSocket(t *testing.T) {
+	for _, tc := range claimants {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := shortSocketDir(t)
+			for i := range 10 {
+				path := socketPath(t, dir, fmt.Sprintf("race%d.sock", i))
+				staleSocketFile(t, path)
+
+				var found atomic.Int32
+				second := make(chan struct{})
+				returned := make(chan struct{}, 2)
+				staleSocketFound = func(p string) {
+					if p != path {
+						return
+					}
+					if found.Add(1) == 1 {
+						select {
+						case <-second:
+						case <-returned:
+						case <-time.After(10 * time.Second):
+							t.Error("the second claimant neither found the socket stale nor returned")
+						}
+						return
+					}
+					close(second)
+					select {
+					case <-returned:
+					case <-time.After(10 * time.Second):
+						t.Error("the first claimant did not return")
+					}
+				}
+				t.Cleanup(func() { staleSocketFound = func(string) {} })
+
+				var wg sync.WaitGroup
+				got := make([]net.Listener, 2)
+				for g := range 2 {
+					wg.Add(1)
+					go func() {
+						defer wg.Done()
+						got[g], _ = tc.claim(path)
+						returned <- struct{}{}
+					}()
+				}
+				wg.Wait()
+				won := 0
+				for _, l := range got {
+					if l != nil {
+						won++
+					}
+				}
+				if won == 1 {
+					if c, err := net.Dial("unix", path); err != nil {
+						t.Errorf("attempt %d: the winning claim is not reachable at %s: %v", i, path, err)
+					} else {
+						_ = c.Close()
+					}
+				}
+				for _, l := range got {
+					if l != nil {
+						_ = l.Close()
+					}
+				}
+				if won != 1 {
+					t.Fatalf("attempt %d: %d of 2 concurrent claims of one stale socket succeeded, want exactly 1", i, won)
+				}
 			}
-		}
-		if won != 1 {
-			t.Fatalf("attempt %d: %d of 2 concurrent claims of one stale socket succeeded, want exactly 1", i, won)
-		}
+		})
 	}
 }
 
@@ -96,13 +119,7 @@ func TestClaimOwnerOnlyUnixSocketConcurrentClaimsOfAStaleSocket(t *testing.T) {
 // flock it, and keep every gateway of the owner's off the socket path.
 func TestSocketClaimIsOwnerOnly(t *testing.T) {
 	dir := shortSocketDir(t)
-	for _, tc := range []struct {
-		name  string
-		claim func(string) (net.Listener, error)
-	}{
-		{"gateway", claimUnixSocket},
-		{"API", claimOwnerOnlyUnixSocket},
-	} {
+	for _, tc := range claimants {
 		t.Run(tc.name, func(t *testing.T) {
 			path := socketPath(t, dir, tc.name+".sock")
 			l, err := tc.claim(path)
@@ -128,13 +145,7 @@ func TestSocketClaimIsOwnerOnly(t *testing.T) {
 // Two claimants of one socket still exclude each other.
 func TestSocketClaimLeavesBrigsLockAlone(t *testing.T) {
 	dir := shortSocketDir(t)
-	for _, tc := range []struct {
-		name  string
-		claim func(string) (net.Listener, error)
-	}{
-		{"gateway", claimUnixSocket},
-		{"API", claimOwnerOnlyUnixSocket},
-	} {
+	for _, tc := range claimants {
 		t.Run(tc.name, func(t *testing.T) {
 			path := socketPath(t, dir, tc.name+".sock")
 			brig, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
