@@ -22,6 +22,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -284,25 +285,85 @@ func TestClaimUnixSocketRefusesASocketItCannotDial(t *testing.T) {
 // Regression: ENOTSOCK is not staleness either. A regular file at the socket
 // path is not something to delete on the way to binding a name; the old code
 // removed it and listened. Nothing hull writes belongs there, which is
-// exactly why the operator should be told instead of having it erased.
+// exactly why the operator should be told instead of having it erased. The
+// refusal comes before the claim, so it leaves no claim file either.
 func TestClaimUnixSocketRefusesANonSocketPath(t *testing.T) {
-	path := socketPath(t, shortSocketDir(t), "notasocket")
-	const content = "not a socket, do not delete"
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-		t.Fatalf("write %s: %v", path, err)
-	}
+	for _, tc := range []struct {
+		name  string
+		claim func(string) (net.Listener, error)
+	}{
+		{"gateway", claimUnixSocket},
+		{"API", claimOwnerOnlyUnixSocket},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := socketPath(t, shortSocketDir(t), "notasocket")
+			const content = "not a socket, do not delete"
+			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+				t.Fatalf("write %s: %v", path, err)
+			}
 
-	l, err := claimUnixSocket(path)
-	closeReturnedListener(t, l)
-	if err == nil {
-		t.Errorf("claimUnixSocket bound over a path holding a regular file")
+			l, err := tc.claim(path)
+			closeReturnedListener(t, l)
+			if err == nil {
+				t.Errorf("the claim bound over a path holding a regular file")
+			}
+			got, readErr := os.ReadFile(path)
+			if readErr != nil {
+				t.Fatalf("the file at %s no longer reads back: %v", path, readErr)
+			}
+			if string(got) != content {
+				t.Errorf("file at %s = %q, want %q", path, got, content)
+			}
+			assertNoClaimFile(t, path)
+		})
 	}
-	got, readErr := os.ReadFile(path)
-	if readErr != nil {
-		t.Fatalf("the file at %s no longer reads back: %v", path, readErr)
+}
+
+// A path too long to bind is refused before the claim, and leaves no claim
+// file. For the API socket that includes a directory with no room to stage
+// the socket in.
+func TestClaimRefusesATooLongPathWithoutAClaimFile(t *testing.T) {
+	dir := shortSocketDir(t)
+	long := filepath.Join(dir, strings.Repeat("s", unixSocketPathMax-len(dir)))
+	if len(long) <= unixSocketPathMax {
+		t.Fatalf("test path is %d bytes, want over %d", len(long), unixSocketPathMax)
 	}
-	if string(got) != content {
-		t.Errorf("file at %s = %q, want %q", path, got, content)
+	// Short enough to bind, but its directory leaves no room for staging.
+	sub := filepath.Join(dir, strings.Repeat("d", unixSocketPathMax-len(dir)-stagedSocketOverhead+1))
+	if err := os.Mkdir(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	staged := filepath.Join(sub, "a")
+	if len(staged) > unixSocketPathMax {
+		t.Fatalf("staged test path is %d bytes, want at most %d", len(staged), unixSocketPathMax)
+	}
+	for _, tc := range []struct {
+		name  string
+		path  string
+		claim func(string) (net.Listener, error)
+	}{
+		{"gateway", long, claimUnixSocket},
+		{"API", long, claimOwnerOnlyUnixSocket},
+		{"API staging", staged, claimOwnerOnlyUnixSocket},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l, err := tc.claim(tc.path)
+			closeReturnedListener(t, l)
+			if err == nil {
+				t.Fatalf("the claim took a %d-byte path", len(tc.path))
+			}
+			assertNoClaimFile(t, tc.path)
+		})
+	}
+}
+
+// assertNoClaimFile fails t if a claim file was left beside path.
+func assertNoClaimFile(t *testing.T, path string) {
+	t.Helper()
+	if _, err := os.Lstat(path + socketClaimSuffix); err == nil {
+		t.Errorf("a refused claim left %s behind", path+socketClaimSuffix)
+	} else if !os.IsNotExist(err) {
+		t.Fatal(err)
 	}
 }
 

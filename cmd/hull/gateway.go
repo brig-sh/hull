@@ -609,12 +609,15 @@ func claimUnixSocket(path string) (net.Listener, error) {
 	// bound, and both ended up listening, the first on a path nobody could
 	// reach. The claim lock makes the three steps one, and is held for as long
 	// as the listener is open.
+	const remedy = "move the store to a shorter path (--store-dir) or use a shorter instance name"
+	if err := checkClaimableSocketPath("gateway", path, remedy); err != nil {
+		return nil, err
+	}
 	lock, err := lockSocketClaim(path)
 	if err != nil {
 		return nil, err
 	}
-	if err := clearStaleUnixSocket("gateway", path,
-		"move the store to a shorter path (--store-dir) or use a shorter instance name"); err != nil {
+	if err := clearStaleUnixSocket("gateway", path, remedy); err != nil {
 		unlockSocketClaim(lock)
 		return nil, err
 	}
@@ -793,6 +796,15 @@ func unlockSocketClaim(f *os.File) {
 func claimOwnerOnlyUnixSocket(path string) (l net.Listener, err error) {
 	// The same claim lock as claimUnixSocket: clearing a stale socket and
 	// linking the new one are separate steps too.
+	const remedy = "pass a shorter --api path"
+	if err := checkClaimableSocketPath("gateway API", path, remedy); err != nil {
+		return nil, err
+	}
+	// Beside path rather than in TMPDIR: link works within one filesystem.
+	parent := filepath.Dir(path)
+	if err := checkStagedSocketPath(path, parent); err != nil {
+		return nil, err
+	}
 	lock, err := lockSocketClaim(path)
 	if err != nil {
 		return nil, err
@@ -802,13 +814,7 @@ func claimOwnerOnlyUnixSocket(path string) (l net.Listener, err error) {
 			unlockSocketClaim(lock)
 		}
 	}()
-	if err := clearStaleUnixSocket("gateway API", path,
-		"pass a shorter --api path"); err != nil {
-		return nil, err
-	}
-	// Beside path rather than in TMPDIR: link works within one filesystem.
-	parent := filepath.Dir(path)
-	if err := checkStagedSocketPath(path, parent); err != nil {
+	if err := clearStaleUnixSocket("gateway API", path, remedy); err != nil {
 		return nil, err
 	}
 	dir, err := os.MkdirTemp(parent, stagingPrefix)
@@ -908,8 +914,7 @@ func clearStaleUnixSocket(what, path, remedy string) error {
 			return fmt.Errorf("cannot tell whether %s is a stale socket: %w", path, statErr)
 		}
 		if statErr == nil && info.Mode().Type() != fs.ModeSocket {
-			return fmt.Errorf("%s is not a socket, so it is not a gateway's to remove; "+
-				"pick another path for the %s socket", path, what)
+			return notASocketError(what, path)
 		}
 		rmErr := os.Remove(path)
 		if rmErr != nil && !errors.Is(rmErr, fs.ErrNotExist) {
@@ -922,6 +927,32 @@ func clearStaleUnixSocket(what, path, remedy string) error {
 			"refusing to remove it; if no gateway is running, remove the socket by hand", path, err)
 	}
 	return nil
+}
+
+// checkClaimableSocketPath refuses path before its claim file is made, so a
+// path that can never be claimed leaves no <path>.claim behind: one too long
+// to bind, or one that holds something other than a socket. An error from
+// Lstat is left to the claim, which reports it. clearStaleUnixSocket checks
+// the path again under the claim, where removing a stale socket is safe.
+//
+// # Errors
+//
+// Returns an error naming the path, for a path too long to bind or one that
+// holds something other than a socket.
+func checkClaimableSocketPath(what, path, remedy string) error {
+	if err := checkUnixSocketPathRemedy(what, path, remedy); err != nil {
+		return err
+	}
+	if info, err := os.Lstat(path); err == nil && info.Mode().Type() != fs.ModeSocket {
+		return notASocketError(what, path)
+	}
+	return nil
+}
+
+// notASocketError is the refusal of a socket path that holds something else.
+func notASocketError(what, path string) error {
+	return fmt.Errorf("%s is not a socket, so it is not a gateway's to remove; "+
+		"pick another path for the %s socket", path, what)
 }
 
 // staleSocketFound runs once clearStaleUnixSocket has found nobody listening
