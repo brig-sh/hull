@@ -210,6 +210,70 @@ func TestMemberConnRetriesAFullSocket(t *testing.T) {
 	}
 }
 
+// A write that takes part of a frame and then answers ENOBUFS has sent those
+// bytes. The writer sends the rest, not the whole frame again: on a stream
+// protocol the repeat would start with the length prefix and break framing.
+func TestMemberConnResumesAPartialWrite(t *testing.T) {
+	frames := [][]byte{
+		[]byte("\x00\x00\x00\x0bfirst frame"),
+		[]byte("\x00\x00\x00\x0csecond frame"),
+	}
+	var want []byte
+	for _, f := range frames {
+		want = append(want, f...)
+	}
+	inner := &partialConn{partial: 7, got: make(chan []byte, 8)}
+	c := newMemberConn(inner)
+	defer func() { _ = c.Close() }()
+	for _, f := range frames {
+		if _, err := c.Write(f); err != nil {
+			t.Fatalf("Write: %v", err)
+		}
+	}
+	var got []byte
+	deadline := time.After(replyWait)
+	for len(got) < len(want) {
+		select {
+		case b := <-inner.got:
+			got = append(got, b...)
+		case <-deadline:
+			t.Fatalf("the peer got %q, want %q", got, want)
+		}
+	}
+	select {
+	case b := <-inner.got:
+		got = append(got, b...)
+	case <-time.After(50 * time.Millisecond):
+	}
+	if string(got) != string(want) {
+		t.Fatalf("the peer got %q, want each byte once: %q", got, want)
+	}
+}
+
+// partialConn takes the first partial bytes of its first write and answers
+// ENOBUFS, then takes every write whole. got receives what it took.
+type partialConn struct {
+	net.Conn
+	mu      sync.Mutex
+	partial int
+	done    bool
+	got     chan []byte
+}
+
+func (c *partialConn) Write(b []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.done {
+		c.done = true
+		c.got <- append([]byte(nil), b[:c.partial]...)
+		return c.partial, syscall.ENOBUFS
+	}
+	c.got <- append([]byte(nil), b...)
+	return len(b), nil
+}
+
+func (c *partialConn) Close() error { return nil }
+
 // fullConn answers ENOBUFS to its first full writes, then takes them.
 type fullConn struct {
 	net.Conn
