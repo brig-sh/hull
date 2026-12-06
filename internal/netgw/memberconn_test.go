@@ -291,8 +291,11 @@ func TestMemberThatStopsReadingHoldsTheOthers(t *testing.T) {
 		DstAddr: header.EthernetBroadcastAddress,
 		Type:    header.IPv4ProtocolNumber,
 	})
+	// Without the queue a write blocks for good once the silent member is
+	// full. Under -race on a busy runner one write can take seconds, so the
+	// deadline is the package-wide replyWait rather than anything tighter.
 	for i := 0; i < 2000; i++ {
-		_ = talker.conn.SetWriteDeadline(time.Now().Add(3 * time.Second))
+		_ = talker.conn.SetWriteDeadline(time.Now().Add(replyWait))
 		if _, err := talker.conn.Write(frame); err != nil {
 			t.Fatalf("the gateway stopped taking the talker's frames after %d broadcasts (%d bytes): %v",
 				i, i*len(frame), err)
