@@ -45,6 +45,6 @@ func (c *memberConn) Write(b []byte) (int, error) {
 	if err == nil || errors.Is(err, syscall.ENOBUFS) {
 		return n, err
 	}
-	c.closeOnce.Do(func() { _ = c.Conn.Close() })
+	c.closeOnce.Do(func() { _ = c.Close() })
 	return len(b), nil
 }
