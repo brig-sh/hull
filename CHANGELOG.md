@@ -7,6 +7,24 @@ release. History before v0.1.0-rc21 predates the import of this tree and
 is kept below as it was generated then; v0.1.0-rc19 and rc20 were re-cut
 imports of the same tree as rc21, and rc23 was a version bump only.
 
+## [0.3.1] - unreleased
+
+### Bug Fixes
+
+- Pull, re-pull and remove images that ship read-only directories, such as a 0555 /usr/bin ([#185](https://github.com/brig-sh/hull/pull/185))
+- Keep the hard links of an image pulled on Linux ([#185](https://github.com/brig-sh/hull/pull/185))
+- Remove instances made from images with read-only directories in hull rm ([#191](https://github.com/brig-sh/hull/pull/191))
+- Keep the image another pull of the same digest published, rather than replace it under a run reading it ([#187](https://github.com/brig-sh/hull/pull/187))
+- Keep image metadata whole when pulls, hull rmi and hull prune run at once, and leave no image without its files ([#190](https://github.com/brig-sh/hull/pull/190))
+- Keep every hull exec of a burst of parallel ones, with boot-assets 0.2.3 ([#189](https://github.com/brig-sh/hull/pull/189), [#188](https://github.com/brig-sh/hull/issues/188))
+- Let one network gateway at a time claim a socket, without making brig wait on its own lock ([#193](https://github.com/brig-sh/hull/pull/193))
+- Keep the network gateway up when a guest's connection fails, with gvisor-tap-vsock v0.9.1 ([#196](https://github.com/brig-sh/hull/pull/196))
+- Retry the release dmg detach for longer ([#182](https://github.com/brig-sh/hull/pull/182))
+
+### Tests
+
+- Cover whiteouts and link replacements under read-only directories ([#192](https://github.com/brig-sh/hull/pull/192))
+
 ## [0.3.0] - 2026-12-03
 
 ### Bug Fixes
