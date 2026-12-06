@@ -193,7 +193,7 @@ func TestGatewaySurvivesAFrameToAMemberWhoseWriteFailed(t *testing.T) {
 func TestMemberConnRetriesAFullSocket(t *testing.T) {
 	inner := &fullConn{full: 3, wrote: make(chan []byte, 1)}
 	c := newMemberConn(inner)
-	defer c.Close()
+	defer func() { _ = c.Close() }()
 	if _, err := c.Write([]byte("frame")); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
@@ -262,7 +262,7 @@ func TestMemberThatStopsReadingHoldsTheOthers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer listener.Close()
+	defer func() { _ = listener.Close() }()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go func() {
@@ -276,7 +276,7 @@ func TestMemberThatStopsReadingHoldsTheOthers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer silent.Close()
+	defer func() { _ = silent.Close() }()
 	deadline := time.Now().Add(replyWait)
 	for len(n.Members()) < 2 {
 		if time.Now().After(deadline) {
