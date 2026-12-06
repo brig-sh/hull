@@ -162,3 +162,57 @@ func TestRemoveTreeDoesNotFollowASymlink(t *testing.T) {
 		t.Errorf("RemoveTree changed the mode of a directory behind a symlink to %o", got)
 	}
 }
+
+// An image can link out of its rootfs, as usr/lib -> /some/dir does. Removing
+// it must open up only its own read-only directories, never the ones a link
+// in it points at.
+func TestDeleteImageLeavesALinkedDirectoryAlone(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	s, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "outside")
+	inner := filepath.Join(outside, "ro")
+	if err := os.MkdirAll(inner, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{inner, outside} {
+		if err := os.Chmod(dir, 0o555); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() {
+		_ = os.Chmod(outside, 0o755)
+		_ = os.Chmod(inner, 0o755)
+	})
+	digest := "sha256:" + strings.Repeat("d", 64)
+	readOnlyImage(t, s, digest)
+	// A read-only usr keeps the link in place past the first os.RemoveAll,
+	// so the removal has to open usr up with the link still in it.
+	usr := filepath.Join(s.ImageDir(digest), "rootfs", "usr")
+	if err := os.Symlink(outside, filepath.Join(usr, "lib")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(usr, 0o555); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.DeleteImage(digest); err != nil {
+		t.Fatalf("DeleteImage: %v", err)
+	}
+	if _, err := os.Lstat(s.ImageDir(digest)); !os.IsNotExist(err) {
+		t.Errorf("image survived DeleteImage (lstat: %v)", err)
+	}
+	for _, dir := range []string{outside, inner} {
+		fi, err := os.Stat(dir)
+		if err != nil {
+			t.Fatalf("%s behind the link: %v", dir, err)
+		}
+		if got := fi.Mode().Perm(); got != 0o555 {
+			t.Errorf("DeleteImage changed the mode of %s behind a link to %o", dir, got)
+		}
+	}
+}
