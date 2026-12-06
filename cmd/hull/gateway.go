@@ -642,16 +642,19 @@ func (l *claimedListener) Close() error {
 	return err
 }
 
+// socketClaimSuffix names the claim file beside a socket. Not ".lock": brig
+// takes a blocking flock on <gateway socket>.lock around starting and
+// stopping its shared gateway, and a gateway holding that file for its whole
+// life would have brig wait on it forever.
+const socketClaimSuffix = ".claim"
+
 // lockSocketClaim takes an exclusive lock on a file beside path, the socket's
 // claim. The lock goes with the process, so a crashed gateway leaves nothing
 // to clean up, and the file itself is never removed: removing it would let a
 // claimant lock a new file while another still holds the old one.
 func lockSocketClaim(path string) (*os.File, error) {
-	// Read-only is enough for flock, and 0644 lets another user open the
-	// file a gateway of yours left in a shared directory such as /tmp, where
-	// the sticky bit would stop them removing it.
-	lockPath := path + ".lock"
-	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDONLY, 0o644)
+	lockPath := path + socketClaimSuffix
+	f, err := openSocketClaim(lockPath)
 	if err != nil {
 		return nil, fmt.Errorf("cannot lock the gateway socket %s: %w\n"+
 			"remove %s if no gateway is using it, or pick another socket path", path, bareErr(err), lockPath)
@@ -664,6 +667,49 @@ func lockSocketClaim(path string) (*os.File, error) {
 		return nil, fmt.Errorf("cannot lock the gateway socket %s: %w", path, err)
 	}
 	return f, nil
+}
+
+// openSocketClaim opens the claim file at lockPath, creating it 0600 when
+// there is none.
+//
+// The file is the owner's alone. Anyone who can open it can flock it, and a
+// claim file another user can hold is a socket path they can keep every
+// gateway of yours off. One left by another user in a shared directory such
+// as /tmp cannot be opened, and the error names it.
+//
+// An existing file is opened without O_CREAT. Linux's protected_regular
+// refuses an O_CREAT open of a file another user owns in a sticky directory,
+// even one that only opens it. It is opened read-write because flock on NFS
+// is an fcntl lock, and an exclusive one needs a writable descriptor.
+// O_NOFOLLOW keeps a planted symlink from aiming the lock elsewhere, and
+// O_NONBLOCK keeps a planted FIFO from blocking the open; anything but a
+// regular file is refused.
+func openSocketClaim(lockPath string) (*os.File, error) {
+	const flags = unix.O_RDWR | unix.O_NOFOLLOW | unix.O_NONBLOCK | unix.O_CLOEXEC
+	for range 3 {
+		fd, err := unix.Open(lockPath, flags, 0)
+		if errors.Is(err, unix.ENOENT) {
+			fd, err = unix.Open(lockPath, flags|unix.O_CREAT|unix.O_EXCL, 0o600)
+			if errors.Is(err, unix.EEXIST) {
+				continue // another claimant created it first; open theirs
+			}
+		}
+		if err != nil {
+			return nil, &fs.PathError{Op: "open", Path: lockPath, Err: err}
+		}
+		f := os.NewFile(uintptr(fd), lockPath)
+		fi, err := f.Stat()
+		if err != nil {
+			_ = f.Close()
+			return nil, err
+		}
+		if !fi.Mode().IsRegular() {
+			_ = f.Close()
+			return nil, &fs.PathError{Op: "open", Path: lockPath, Err: errors.New("not a regular file")}
+		}
+		return f, nil
+	}
+	return nil, &fs.PathError{Op: "open", Path: lockPath, Err: unix.EEXIST}
 }
 
 func unlockSocketClaim(f *os.File) {
