@@ -188,3 +188,42 @@ func TestLinkReplacesAFileUnderReadOnlyDirectory(t *testing.T) {
 		})
 	}
 }
+
+// An upper layer can empty a read-only directory with an opaque whiteout and
+// fill it again in the same layer: the whiteout and every entry after it
+// need the directory writable.
+func TestOpaqueWhiteoutRepopulatesReadOnlyDirectory(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	lower := headerLayer(t,
+		&tar.Header{Name: "usr/", Typeflag: tar.TypeDir, Mode: 0o755},
+		&tar.Header{Name: "usr/bin/", Typeflag: tar.TypeDir, Mode: 0o555},
+		&tar.Header{Name: "usr/bin/old", Typeflag: tar.TypeReg, Mode: 0o755},
+	)
+	upper := headerLayer(t,
+		&tar.Header{Name: "usr/bin/.wh..wh..opq", Typeflag: tar.TypeReg},
+		&tar.Header{Name: "usr/bin/sub/", Typeflag: tar.TypeDir, Mode: 0o755},
+		&tar.Header{Name: "usr/bin/new", Typeflag: tar.TypeReg, Mode: 0o755},
+	)
+	dir := filepath.Join(t.TempDir(), "rootfs")
+	openUp(t, dir)
+	if err := UnpackLayers([]v1.Layer{lower, upper}, dir, newProgress(true, 2, 0)); err != nil {
+		t.Fatalf("UnpackLayers: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "usr/bin/old")); !os.IsNotExist(err) {
+		t.Errorf("usr/bin/old survived the opaque whiteout (lstat: %v)", err)
+	}
+	for _, p := range []string{"usr/bin/sub", "usr/bin/new"} {
+		if _, err := os.Lstat(filepath.Join(dir, p)); err != nil {
+			t.Errorf("%s from the upper layer is missing: %v", p, err)
+		}
+	}
+	bin, err := os.Stat(filepath.Join(dir, "usr/bin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := bin.Mode().Perm(); got != 0o555 {
+		t.Errorf("usr/bin mode is %o afterwards, want 555", got)
+	}
+}
