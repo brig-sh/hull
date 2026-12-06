@@ -308,7 +308,7 @@ func runGateway(ctx context.Context, sockPath, apiPath, qemuSockPath, subnet, ga
 	if err != nil {
 		return err
 	}
-	defer func() { _ = l.Close(); _ = os.Remove(sockPath) }()
+	defer func() { _ = l.Close() }()
 	log.Infof("network-gateway on %s (subnet %s, gw %s, %d forwards, %d diverts, %s)", sockPath, subnet, gatewayIP, len(forwards), len(diverts), policy.Summary())
 
 	// Probe API: the gateway is the only process that can dial into the
@@ -318,7 +318,7 @@ func runGateway(ctx context.Context, sockPath, apiPath, qemuSockPath, subnet, ga
 		if err != nil {
 			return err
 		}
-		defer func() { _ = apiL.Close(); _ = os.Remove(apiPath) }()
+		defer func() { _ = apiL.Close() }()
 		mux := http.NewServeMux()
 		mux.HandleFunc("/probe/tcp", func(w http.ResponseWriter, r *http.Request) {
 			addr := r.URL.Query().Get("addr")
@@ -366,7 +366,7 @@ func runGateway(ctx context.Context, sockPath, apiPath, qemuSockPath, subnet, ga
 		if err != nil {
 			return err
 		}
-		defer func() { _ = qemuL.Close(); _ = os.Remove(qemuSockPath) }()
+		defer func() { _ = qemuL.Close() }()
 		go func() {
 			for {
 				conn, err := qemuL.Accept()
@@ -427,6 +427,9 @@ func runGateway(ctx context.Context, sockPath, apiPath, qemuSockPath, subnet, ga
 	go func() {
 		<-sigCtx.Done()
 		// Unblock Accept so the loop below returns and every defer runs.
+		// Close removes the socket before it gives up the claim, so nothing
+		// is left for the defers to remove once another gateway can claim
+		// the path.
 		_ = l.Close()
 	}()
 
@@ -620,27 +623,54 @@ func claimUnixSocket(path string) (net.Listener, error) {
 		unlockSocketClaim(lock)
 		return nil, fmt.Errorf("failed to listen on %s: %w", path, err)
 	}
-	return &claimedListener{UnixListener: l.(*net.UnixListener), lock: lock}, nil
+	return newClaimedListener(l.(*net.UnixListener), path, lock), nil
 }
 
 // claimedListener is a listener on a socket this process claimed. It holds
 // the claim's lock until it is closed.
 type claimedListener struct {
 	*net.UnixListener
-	lock   *os.File
-	unlock sync.Once
+	path    string
+	lock    *os.File
+	keep    bool
+	release sync.Once
 }
 
-// Close closes the listener, which removes the socket, and only then gives up
-// the claim, so the next claimant finds the path free.
+// newClaimedListener wraps l, a listener whose socket is at path, with the
+// claim lock. The listener's own unlink is turned off: l may be bound at a
+// staging name, and Close removes path itself, by name, while it still holds
+// the claim.
+func newClaimedListener(l *net.UnixListener, path string, lock *os.File) *claimedListener {
+	l.SetUnlinkOnClose(false)
+	return &claimedListener{UnixListener: l, path: path, lock: lock}
+}
+
+// SetUnlinkOnClose sets whether Close removes the socket. It does by default.
+func (l *claimedListener) SetUnlinkOnClose(unlink bool) { l.keep = !unlink }
+
+// Close closes the listener, removes the socket and only then gives up the
+// claim. Anything removed after the claim is free can be the socket of the
+// next gateway to claim the path.
 //
 // It can be called more than once, and at once: an http.Server closes the
 // API listener when it stops, and the gateway closes it again on its way out.
 func (l *claimedListener) Close() error {
 	err := l.UnixListener.Close()
-	l.unlock.Do(func() { unlockSocketClaim(l.lock) })
+	l.release.Do(func() {
+		if !l.keep {
+			if rmErr := os.Remove(l.path); rmErr != nil && !errors.Is(rmErr, fs.ErrNotExist) && err == nil {
+				err = rmErr
+			}
+		}
+		unlockSocketClaim(l.lock)
+		socketClaimReleased(l.path)
+	})
 	return err
 }
+
+// socketClaimReleased runs once a claimed listener has given up its claim.
+// Tests replace it to claim the path again in that gap.
+var socketClaimReleased = func(string) {}
 
 // socketClaimSuffix names the claim file beside a socket. Not ".lock": brig
 // takes a blocking flock on <gateway socket>.lock around starting and
@@ -795,7 +825,7 @@ func claimOwnerOnlyUnixSocket(path string) (l net.Listener, err error) {
 		_ = l.Close()
 		return nil, fmt.Errorf("failed to name %s: %w", path, err)
 	}
-	return &claimedListener{UnixListener: l.(*net.UnixListener), lock: lock}, nil
+	return newClaimedListener(l.(*net.UnixListener), path, lock), nil
 }
 
 // stagingPrefix names the directory the API socket is bound in before it is
