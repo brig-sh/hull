@@ -19,6 +19,8 @@ import (
 	"errors"
 	"io"
 	"net"
+	"os"
+	"path/filepath"
 	"sync"
 	"syscall"
 	"testing"
@@ -159,7 +161,6 @@ func TestGatewaySurvivesAFrameToAMemberWhoseWriteFailed(t *testing.T) {
 
 	// The next frame to that MAC has to be dropped.
 	peer.send(t, frameBetween(peer.mac, brokenMAC))
-	broken.awaitWrite(t)
 
 	// The gateway still answers.
 	peer.send(t, arpRequest(t, peer, net.ParseIP(testGatewayIP)))
@@ -171,7 +172,7 @@ func TestGatewaySurvivesAFrameToAMemberWhoseWriteFailed(t *testing.T) {
 
 	select {
 	case <-broken.closed:
-	default:
+	case <-time.After(replyWait):
 		t.Fatal("the broken member's connection is still open after a write to it failed")
 	}
 
@@ -187,23 +188,122 @@ func TestGatewaySurvivesAFrameToAMemberWhoseWriteFailed(t *testing.T) {
 	}
 }
 
-// ENOBUFS means the socket is full, not broken: the switch retries the same
-// frame, so it has to reach the switch unchanged.
-func TestMemberConnPassesENOBUFSThrough(t *testing.T) {
-	c := &memberConn{Conn: &errConn{err: syscall.ENOBUFS}}
-	if _, err := c.Write([]byte("frame")); !errors.Is(err, syscall.ENOBUFS) {
-		t.Fatalf("Write returned %v, want ENOBUFS", err)
+// ENOBUFS means the socket is full, not broken: the writer writes the same
+// frame again and keeps the member.
+func TestMemberConnRetriesAFullSocket(t *testing.T) {
+	inner := &fullConn{full: 3, wrote: make(chan []byte, 1)}
+	c := newMemberConn(inner)
+	defer c.Close()
+	if _, err := c.Write([]byte("frame")); err != nil {
+		t.Fatalf("Write: %v", err)
 	}
-	if c.Conn.(*errConn).closed {
+	select {
+	case got := <-inner.wrote:
+		if string(got) != "frame" {
+			t.Fatalf("wrote %q, want %q", got, "frame")
+		}
+	case <-time.After(replyWait):
+		t.Fatal("the frame never reached a socket that was full three times")
+	}
+	if inner.isClosed() {
 		t.Fatal("a full socket was closed")
 	}
 }
 
-type errConn struct {
+// fullConn answers ENOBUFS to its first full writes, then takes them.
+type fullConn struct {
 	net.Conn
-	err    error
+	mu     sync.Mutex
+	full   int
 	closed bool
+	wrote  chan []byte
 }
 
-func (c *errConn) Write([]byte) (int, error) { return 0, c.err }
-func (c *errConn) Close() error              { c.closed = true; return nil }
+func (c *fullConn) Write(b []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.full > 0 {
+		c.full--
+		return 0, syscall.ENOBUFS
+	}
+	c.wrote <- append([]byte(nil), b...)
+	return len(b), nil
+}
+
+func (c *fullConn) Close() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.closed = true
+	return nil
+}
+
+func (c *fullConn) isClosed() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.closed
+}
+
+// One member never reads its socket. Another keeps sending broadcasts, which
+// the switch forwards to every member. The silent member loses its frames once
+// its socket and queue are full, and the gateway keeps taking the other
+// member's frames (#174).
+func TestMemberThatStopsReadingHoldsTheOthers(t *testing.T) {
+	n := testNetwork(t)
+	talker := join(t, n)
+
+	// macOS caps a unix socket path at 104 bytes, which t.TempDir() can pass.
+	dir, err := os.MkdirTemp("", "gw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	path := filepath.Join(dir, "gw.sock")
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		_ = n.AcceptQemu(ctx, conn)
+	}()
+	silent, err := net.Dial("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer silent.Close()
+	deadline := time.Now().Add(replyWait)
+	for len(n.Members()) < 2 {
+		if time.Now().After(deadline) {
+			t.Fatal("the silent member never joined")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	frame := make([]byte, 1500)
+	header.Ethernet(frame).Encode(&header.EthernetFields{
+		SrcAddr: talker.mac,
+		DstAddr: header.EthernetBroadcastAddress,
+		Type:    header.IPv4ProtocolNumber,
+	})
+	for i := 0; i < 2000; i++ {
+		_ = talker.conn.SetWriteDeadline(time.Now().Add(3 * time.Second))
+		if _, err := talker.conn.Write(frame); err != nil {
+			t.Fatalf("the gateway stopped taking the talker's frames after %d broadcasts (%d bytes): %v",
+				i, i*len(frame), err)
+		}
+	}
+
+	// The gateway still answers the talker.
+	talker.send(t, arpRequest(t, talker, net.ParseIP(testGatewayIP)))
+	talker.await(t, "an ARP reply while a member is not reading", func(frame []byte) bool {
+		return len(frame) >= header.EthernetMinimumSize+header.ARPSize &&
+			header.Ethernet(frame).Type() == header.ARPProtocolNumber &&
+			header.ARP(frame[header.EthernetMinimumSize:]).Op() == header.ARPReply
+	})
+}

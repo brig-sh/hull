@@ -18,33 +18,115 @@ import (
 	"errors"
 	"net"
 	"sync"
+	"sync/atomic"
 	"syscall"
+	"time"
 )
 
-// memberConn is a member's connection as the switch sees it. A failed write
-// closes the connection and reports success, so the frame is dropped.
+// memberQueueFrames is how many frames wait for a member that is slow to
+// read. At the default MTU that is about 390 KiB per member. A member that
+// falls further behind loses the frames that do not fit, as a full NIC
+// queue would.
+const memberQueueFrames = 256
+
+// memberRetryWait is how long the writer waits before it writes again into a
+// socket that answered ENOBUFS.
+const memberRetryWait = time.Millisecond
+
+// memberConn is a member's connection as the switch sees it. A write queues
+// the frame and returns at once; a goroutine of its own writes the queue to
+// the connection.
 //
-// The switch of gvisor-tap-vsock v0.8.9 disconnects a member from its send
-// path when a write to it fails. The member's reader can still hold a frame
-// it read before that. Handling the frame puts the member's MAC back in the
-// switch's table with no connection behind it, and the next frame sent to
-// that MAC dereferences nil. The panic takes the gateway down for every
-// member.
+// The switch of gvisor-tap-vsock v0.8.9 writes to a member while it holds
+// its write and connection locks. Two things follow from that, and this type
+// answers both:
 //
-// With the write error hidden, only Accept disconnects a member. It does so
-// once the closed connection has ended the member's reader, so no frame of
-// the member is handled after it. ENOBUFS is passed through, because the
-// switch retries it until the socket has room.
+//   - A member that stops reading fills its socket, and the next write to it
+//     blocks with the locks held. Every other member's traffic stops behind
+//     it, and no member can join. Here the switch only fills a bounded queue,
+//     and drops the frame when the queue is full. The member loses its own
+//     frames and the others go on.
+//   - When a write fails, the switch disconnects the member from its send
+//     path, while the member's reader can still hold a frame it read before.
+//     Handling that frame puts the member's MAC back in the switch with no
+//     connection behind it, and the next frame to that MAC dereferences nil,
+//     which takes the gateway down. Here the switch never sees a failed
+//     write. The writer closes the connection instead, which ends the
+//     member's reader, and Accept disconnects the member after its last
+//     frame.
+//
+// The switch hands over one whole frame per write, with its length prefix on
+// a stream protocol, so dropping a frame keeps the stream's framing.
 type memberConn struct {
 	net.Conn
+	queue     chan []byte
+	done      chan struct{}
 	closeOnce sync.Once
+	dropped   atomic.Uint64
 }
 
-func (c *memberConn) Write(b []byte) (int, error) {
-	n, err := c.Conn.Write(b)
-	if err == nil || errors.Is(err, syscall.ENOBUFS) {
-		return n, err
+func newMemberConn(conn net.Conn) *memberConn {
+	c := &memberConn{
+		Conn:  conn,
+		queue: make(chan []byte, memberQueueFrames),
+		done:  make(chan struct{}),
 	}
-	c.closeOnce.Do(func() { _ = c.Close() })
+	go c.writeQueue()
+	return c
+}
+
+// Write queues a copy of b, because the switch reuses its buffer once Write
+// returns. It never blocks and never fails.
+func (c *memberConn) Write(b []byte) (int, error) {
+	select {
+	case <-c.done:
+		return len(b), nil
+	default:
+	}
+	frame := append([]byte(nil), b...)
+	select {
+	case c.queue <- frame:
+	default:
+		c.dropped.Add(1)
+	}
 	return len(b), nil
+}
+
+// Close stops the writer and closes the connection. A write blocked on a
+// member that stopped reading returns with it.
+func (c *memberConn) Close() error {
+	var err error
+	c.closeOnce.Do(func() {
+		close(c.done)
+		err = c.Conn.Close()
+	})
+	return err
+}
+
+// writeQueue writes the queued frames in order until the member is closed.
+// ENOBUFS means the socket is full for now, so the same frame is written
+// again. Any other error means the connection is gone.
+func (c *memberConn) writeQueue() {
+	for {
+		select {
+		case <-c.done:
+			return
+		case frame := <-c.queue:
+			for {
+				_, err := c.Conn.Write(frame)
+				if err == nil {
+					break
+				}
+				if !errors.Is(err, syscall.ENOBUFS) {
+					_ = c.Close()
+					return
+				}
+				select {
+				case <-c.done:
+					return
+				case <-time.After(memberRetryWait):
+				}
+			}
+		}
+	}
 }

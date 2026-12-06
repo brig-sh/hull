@@ -192,8 +192,8 @@ func (n *Network) accept(ctx context.Context, conn net.Conn, protocol gvntypes.P
 	defer n.forgetDeparted()
 	id := n.members.add(string(protocol))
 	defer n.members.remove(id)
-	// See memberConn for why the switch never sees a failed write.
-	return n.networkSwitch.Accept(ctx, &memberConn{Conn: conn}, protocol)
+	// See memberConn for why the switch never writes to the member itself.
+	return n.networkSwitch.Accept(ctx, newMemberConn(conn), protocol)
 }
 
 // forgetDeparted drops the ARP entries that point at a MAC no member holds.
