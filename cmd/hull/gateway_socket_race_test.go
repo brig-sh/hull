@@ -223,6 +223,26 @@ func TestSocketClaimIsOwnerOnly(t *testing.T) {
 	}
 }
 
+// The claim file is created 0600 whatever the umask: one that takes the
+// owner's write bit must not leave it 0400.
+func TestSocketClaimModeIgnoresTheUmask(t *testing.T) {
+	path := socketPath(t, shortSocketDir(t), "umask.sock") + socketClaimSuffix
+	old := unix.Umask(0o277)
+	f, err := openSocketClaim(path)
+	unix.Umask(old)
+	if err != nil {
+		t.Fatalf("openSocketClaim: %v", err)
+	}
+	_ = f.Close()
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fi.Mode().Perm(); got != 0o600 {
+		t.Errorf("claim file mode is %o under umask 277, want 600", got)
+	}
+}
+
 // brig takes a blocking flock on <gateway socket>.lock around starting and
 // stopping its shared gateway. The claim must not be that file: a gateway
 // holding it for its whole life had brig wait on it forever, and a brig
