@@ -18,7 +18,8 @@ imports of the same tree as rc21, and rc23 was a version bump only.
 - Keep image metadata whole when pulls, hull rmi and hull prune run at once, and leave no image without its files ([#190](https://github.com/brig-sh/hull/pull/190))
 - Keep every hull exec of a burst of parallel ones, with boot-assets 0.2.3 ([#189](https://github.com/brig-sh/hull/pull/189), [#188](https://github.com/brig-sh/hull/issues/188))
 - Let one network gateway at a time claim a socket, without making brig wait on its own lock ([#193](https://github.com/brig-sh/hull/pull/193))
-- Keep the network gateway up when a guest's connection fails, with gvisor-tap-vsock v0.9.1 ([#196](https://github.com/brig-sh/hull/pull/196))
+- Keep the network gateway up when a write to one of its guests fails ([#197](https://github.com/brig-sh/hull/pull/197))
+- Keep a gateway guest that stops reading from stalling the others ([#198](https://github.com/brig-sh/hull/pull/198), [#174](https://github.com/brig-sh/hull/issues/174))
 - Retry the release dmg detach for longer ([#182](https://github.com/brig-sh/hull/pull/182))
 
 ### Tests
