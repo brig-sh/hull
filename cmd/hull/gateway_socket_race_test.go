@@ -16,6 +16,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"os"
@@ -115,6 +116,90 @@ func TestConcurrentClaimsOfAStaleSocket(t *testing.T) {
 	}
 }
 
+// A gateway removes its sockets while it still holds their claims. Whatever
+// it removed after letting a claim go could be the socket of the next
+// gateway to claim that path: here a successor claims each socket the moment
+// the gateway lets it go, and every successor's socket has to outlive the
+// gateway's teardown.
+func TestGatewayTeardownLeavesASuccessorsSocket(t *testing.T) {
+	dir := shortSocketDir(t)
+	sock := socketPath(t, dir, "gw.sock")
+	api := socketPath(t, dir, "gw.api")
+	qemu := qemuGatewaySock(sock)
+
+	var mu sync.Mutex
+	successors := map[string]net.Listener{}
+	socketClaimReleased = func(p string) {
+		claim := claimUnixSocket
+		switch p {
+		case api:
+			claim = claimOwnerOnlyUnixSocket
+		case sock, qemu:
+		default:
+			return
+		}
+		l, err := claim(p)
+		if err != nil {
+			t.Errorf("claim %s once the gateway let it go: %v", p, err)
+			return
+		}
+		mu.Lock()
+		successors[p] = l
+		mu.Unlock()
+	}
+	t.Cleanup(func() {
+		socketClaimReleased = func(string) {}
+		for _, l := range successors {
+			_ = l.Close()
+		}
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- runGateway(ctx, sock, api, qemu, "10.87.0.0/24", "10.87.0.1", nil, nil, nil, 0, nil, nil)
+	}()
+	for _, p := range []string{sock, api, qemu} {
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			c, err := net.Dial("unix", p)
+			if err == nil {
+				_ = c.Close()
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("the gateway did not come up on %s: %v", p, err)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("runGateway: %v", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the gateway did not stop")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	for _, p := range []string{sock, api, qemu} {
+		if successors[p] == nil {
+			t.Errorf("no successor claimed %s", p)
+			continue
+		}
+		c, err := net.Dial("unix", p)
+		if err != nil {
+			t.Errorf("the gateway's teardown removed the successor's socket at %s: %v", p, err)
+			continue
+		}
+		_ = c.Close()
+	}
+}
+
 // A claim file is the owner's alone: another user who could open it could
 // flock it, and keep every gateway of the owner's off the socket path.
 func TestSocketClaimIsOwnerOnly(t *testing.T) {
@@ -178,7 +263,6 @@ func TestSocketClaimLeavesBrigsLockAlone(t *testing.T) {
 				t.Errorf("brig cannot lock %s.lock while the claim is held: %v", path, err)
 			}
 			_ = l.Close()
-			_ = os.Remove(path)
 			l, err = tc.claim(path)
 			if err != nil {
 				t.Fatalf("claim after the first was closed: %v", err)
