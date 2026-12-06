@@ -1,0 +1,43 @@
+# hull store workload. See antithesis/README.md.
+name: hull-store
+services:
+  registry:
+    container_name: registry.localhost
+    hostname: registry.localhost
+    platform: linux/amd64
+    image: hull-store-registry:latest
+    build: &build
+      context: ../../..
+      dockerfile: antithesis/store/Dockerfile
+      target: registry
+
+  storehost:
+    container_name: storehost
+    hostname: storehost
+    platform: linux/amd64
+    image: hull-store-storehost:latest
+    build:
+      <<: *build
+      target: storehost
+    volumes:
+      - store:/store
+      - ctl:/ctl
+
+  driver:
+    container_name: driver
+    hostname: driver
+    platform: linux/amd64
+    image: hull-store-driver:latest
+    build:
+      <<: *build
+      target: driver
+    environment:
+      REGISTRY_HOST: registry.localhost:5000
+      REGISTRY_ADMIN: http://registry.localhost:5001
+    volumes:
+      - store:/store
+      - ctl:/ctl
+
+volumes:
+  store:
+  ctl:
