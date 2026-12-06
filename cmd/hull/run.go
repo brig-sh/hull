@@ -972,16 +972,8 @@ exec %s "$@"
 				if err := os.Remove(rootfsLink); err != nil {
 					return fmt.Errorf("failed to remove rootfs symlink: %w", err)
 				}
-				cpCmd := exec.CommandContext(ctx, "/bin/cp", "-c", "-a", target, rootfsLink)
-				if _, err := cpCmd.CombinedOutput(); err != nil {
-					if err := ctx.Err(); err != nil {
-						return err
-					}
-					log.Debugf("APFS clone failed (%v), falling back to regular copy", err)
-					cpCmd = exec.CommandContext(ctx, "/bin/cp", "-a", target, rootfsLink)
-					if out, err := cpCmd.CombinedOutput(); err != nil {
-						return fmt.Errorf("failed to copy rootfs: %s: %w", string(out), err)
-					}
+				if err := copyRootfsTree(ctx, target, rootfsLink, runCp); err != nil {
+					return err
 				}
 				// Either copy clears setuid and setgid on every file, and this
 				// is the one rootfs the guest reads the mode of directly: vz
@@ -1832,6 +1824,31 @@ func warnSetuidUnsupported(rootfsDir string) {
 			"backend, if the guest needs to become root.", rel)
 		return
 	}
+}
+
+// copyRootfsTree copies target to dest, which must not exist: an APFS clone
+// when cp -c works, a full copy when it does not. A failed clone can leave a
+// partial tree at dest, and cp -a into an existing directory copies target
+// under dest/<base>, so the partial tree goes before the full copy.
+func copyRootfsTree(ctx context.Context, target, dest string, cp func(ctx context.Context, args ...string) ([]byte, error)) error {
+	if _, err := cp(ctx, "-c", "-a", target, dest); err != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		log.Debugf("APFS clone failed (%v), falling back to regular copy", err)
+		if err := store.RemoveTree(dest); err != nil {
+			return fmt.Errorf("failed to remove partial rootfs clone: %w", err)
+		}
+		if out, err := cp(ctx, "-a", target, dest); err != nil {
+			return fmt.Errorf("failed to copy rootfs: %s: %w", string(out), err)
+		}
+	}
+	return nil
+}
+
+// runCp runs /bin/cp with args and returns its combined output.
+func runCp(ctx context.Context, args ...string) ([]byte, error) {
+	return exec.CommandContext(ctx, "/bin/cp", args...).CombinedOutput()
 }
 
 // cloneRootfsAPFS atomically replaces an instance bundle's rootfs symlink with
