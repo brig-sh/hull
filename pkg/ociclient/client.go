@@ -46,6 +46,10 @@ type Client struct {
 	// a record left at "running" by a death as live and so keeps the image
 	// for it until something reconciles the record.
 	InstanceLive func(*store.InstanceState) bool
+	// keptAnother runs once a commit has kept the image another pull
+	// published, before this pull records its metadata on it. Tests remove
+	// the image there, as an rmi in another process can.
+	keptAnother func(digest string)
 }
 
 // PullResult contains the result of a successful image pull
@@ -337,9 +341,19 @@ func (c *Client) PullPlatform(ctx context.Context, ref, platformStr string) (*Pu
 		if !published {
 			// Another pull published this digest while this one unpacked, and a
 			// run may be reading it already. This copy goes with the staging
-			// directory; the metadata records what this pull resolved.
+			// directory; the metadata records what this pull resolved. An rmi
+			// can remove that image before the metadata is written, and
+			// SaveImage would then recreate images/<digest> holding only
+			// image.json.
 			log.Debugf("image %s was published by another pull, keeping it", digestStr)
-			if _, err := c.store.SaveImage(digestStr, metadata); err != nil {
+			if c.keptAnother != nil {
+				c.keptAnother(digestStr)
+			}
+			err := c.store.RefreshImage(digestStr, metadata)
+			switch {
+			case errors.Is(err, store.ErrImageNotFound):
+				return nil, fmt.Errorf("image %s was removed while this pull published it, pull it again", digestStr)
+			case err != nil:
 				return nil, fmt.Errorf("failed to refresh image metadata: %w", err)
 			}
 		}

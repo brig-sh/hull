@@ -17,6 +17,7 @@ package store
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -82,5 +83,28 @@ func TestRefreshImageDoesNotRecreateARemovedImage(t *testing.T) {
 	}
 	if _, err := os.Stat(s.ImageDir(digest)); !os.IsNotExist(err) {
 		t.Errorf("RefreshImage created %s (stat: %v)", s.ImageDir(digest), err)
+	}
+}
+
+// A directory holding only image.json, as an older hull's SaveImage left when
+// it raced an rmi, is not an image to refresh.
+func TestRefreshImageRefusesADirectoryWithNoRootfs(t *testing.T) {
+	s, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := "sha256:" + strings.Repeat("e", 64)
+	meta := &ImageMetadata{Ref: "r/x:v1", Digest: digest}
+	if _, err := s.SaveImage(digest, meta); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RefreshImage(digest, meta); !errors.Is(err, ErrImageNotFound) {
+		t.Errorf("RefreshImage of a directory with no rootfs: %v, want ErrImageNotFound", err)
+	}
+	if err := os.Mkdir(filepath.Join(s.ImageDir(digest), "rootfs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RefreshImage(digest, meta); err != nil {
+		t.Errorf("RefreshImage with a rootfs: %v", err)
 	}
 }

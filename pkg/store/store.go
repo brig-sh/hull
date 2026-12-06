@@ -287,8 +287,8 @@ func (s *Store) SaveImage(digest string, metadata *ImageMetadata) (string, error
 // finding it complete and this call: recreating images/<digest> then left a
 // directory holding only image.json, which made a concurrent commit of the
 // same digest fail with "file exists" and lose the image it had displaced.
-// It returns ErrImageNotFound when the image is no longer there, which the
-// caller treats as a cache miss.
+// It returns ErrImageNotFound when the image is no longer there, or its
+// directory has no rootfs, which the caller treats as a cache miss.
 func (s *Store) RefreshImage(digest string, metadata *ImageMetadata) error {
 	if err := ValidateImageDigest(digest); err != nil {
 		return err
@@ -311,6 +311,21 @@ func (s *Store) RefreshImage(digest string, metadata *ImageMetadata) error {
 	}
 	if !fi.IsDir() {
 		return fmt.Errorf("%w: %s is not a directory", ErrImageNotFound, digest)
+	}
+	// A directory with no rootfs is not an image, whatever else it holds: an
+	// older hull's SaveImage left images/<digest> with only image.json when
+	// it raced an rmi. A pull that kept it for a live holder would keep it for
+	// good. Only the rootfs is checked: a rootfs from an older unpack schema
+	// is still the tree a running guest booted on.
+	rootfs, err := os.Stat(filepath.Join(imageDir, "rootfs"))
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("%w: %s has no rootfs", ErrImageNotFound, digest)
+		}
+		return err
+	}
+	if !rootfs.IsDir() {
+		return fmt.Errorf("%w: %s has no rootfs", ErrImageNotFound, digest)
 	}
 	return WriteImageMetadata(imageDir, metadata)
 }

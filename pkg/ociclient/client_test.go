@@ -542,6 +542,36 @@ func TestPullKeepsAnImageAnInstanceStartedOnDuringThePull(t *testing.T) {
 	}
 }
 
+// publishAsAnotherPull commits a complete image for digest from a staging
+// directory of its own, as another process's pull of the same image does.
+// It is called from a registry hook, so it reports with t.Errorf.
+func publishAsAnotherPull(t *testing.T, s *store.Store, digest string) {
+	other := filepath.Join(s.RootDir(), "images", digest+".tmp-1")
+	held, err := store.CreateStaging(other)
+	if err != nil {
+		t.Errorf("CreateStaging: %v", err)
+		return
+	}
+	if err := os.MkdirAll(filepath.Join(other, "rootfs"), 0o755); err != nil {
+		t.Errorf("MkdirAll: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(other, "rootfs", testFileName), []byte("x"), 0o644); err != nil {
+		t.Errorf("WriteFile: %v", err)
+	}
+	if err := store.WriteImageMetadata(other, &store.ImageMetadata{Ref: "other", Digest: digest, PulledAt: time.Now()}); err != nil {
+		t.Errorf("WriteImageMetadata: %v", err)
+	}
+	if err := store.WriteUnpackSchema(other); err != nil {
+		t.Errorf("WriteUnpackSchema: %v", err)
+	}
+	if err := store.WriteRootfsEntries(other); err != nil {
+		t.Errorf("WriteRootfsEntries: %v", err)
+	}
+	if err := s.CommitImage(digest, other, held); err != nil {
+		t.Errorf("CommitImage: %v", err)
+	}
+}
+
 // Two pulls that found no image both unpack it, and the second commit used to
 // displace the image the first had published. A run reading that tree, such
 // as a Mac run building its read-only rootfs from it with mke2fs, lost it
@@ -557,30 +587,7 @@ func TestPullKeepsTheImageAnotherPullPublishedDuringIt(t *testing.T) {
 		}
 		// Another process's pull of the same image commits now, with its
 		// own staging directory, and a run starts reading the tree.
-		other := filepath.Join(s.RootDir(), "images", *d+".tmp-1")
-		held, err := store.CreateStaging(other)
-		if err != nil {
-			t.Errorf("CreateStaging: %v", err)
-			return
-		}
-		if err := os.MkdirAll(filepath.Join(other, "rootfs"), 0o755); err != nil {
-			t.Errorf("MkdirAll: %v", err)
-		}
-		if err := os.WriteFile(filepath.Join(other, "rootfs", testFileName), []byte("x"), 0o644); err != nil {
-			t.Errorf("WriteFile: %v", err)
-		}
-		if err := store.WriteImageMetadata(other, &store.ImageMetadata{Ref: "other", Digest: *d, PulledAt: time.Now()}); err != nil {
-			t.Errorf("WriteImageMetadata: %v", err)
-		}
-		if err := store.WriteUnpackSchema(other); err != nil {
-			t.Errorf("WriteUnpackSchema: %v", err)
-		}
-		if err := store.WriteRootfsEntries(other); err != nil {
-			t.Errorf("WriteRootfsEntries: %v", err)
-		}
-		if err := s.CommitImage(*d, other, held); err != nil {
-			t.Errorf("CommitImage: %v", err)
-		}
+		publishAsAnotherPull(t, s, *d)
 		if err := os.WriteFile(filepath.Join(s.ImageDir(*d), ".sentinel"), []byte("in use"), 0o600); err != nil {
 			t.Errorf("WriteFile: %v", err)
 		}
@@ -696,6 +703,83 @@ func TestPullPublishesAnImageALiveHolderNamesButLacks(t *testing.T) {
 	}
 	if !s.ImageComplete(first.Digest) {
 		t.Error("the pull reported success but left no usable image for the digest a live instance names")
+	}
+}
+
+// An older hull's SaveImage recreated images/<digest> with only image.json
+// when it raced an rmi. A live instance record naming that digest made every
+// later pull keep the bare directory as "the image they have" and report
+// success with no rootfs. A directory with no rootfs is nothing to keep.
+func TestPullReplacesABareDirectoryALiveHolderNames(t *testing.T) {
+	ref := testRegistry(t, "hello from the test layer")
+	c, s := newClient(t)
+	first, err := c.Pull(context.Background(), ref)
+	if err != nil {
+		t.Fatalf("first Pull: %v", err)
+	}
+	if err := s.DeleteImage(first.Digest); err != nil {
+		t.Fatalf("DeleteImage: %v", err)
+	}
+	if _, err := s.SaveImage(first.Digest, &store.ImageMetadata{Ref: ref, Digest: first.Digest}); err != nil {
+		t.Fatalf("SaveImage: %v", err)
+	}
+	if _, err := s.CreateInstance("holder"); err != nil {
+		t.Fatalf("CreateInstance: %v", err)
+	}
+	if err := s.SaveInstance(&store.InstanceState{ID: "holder", ImageDigest: first.Digest, Status: "running"}); err != nil {
+		t.Fatalf("SaveInstance: %v", err)
+	}
+
+	if _, err := c.Pull(context.Background(), ref); err != nil {
+		t.Fatalf("second Pull: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(s.ImageDir(first.Digest), "rootfs", testFileName)); err != nil {
+		t.Errorf("the pull kept a directory with no rootfs for a live holder: %v", err)
+	}
+}
+
+// A pull that finds another pull's image published over its own keeps that
+// image and records its metadata on it. An rmi in between used to have the
+// metadata write recreate images/<digest> holding only image.json, and the
+// pull report success over it.
+func TestPullDoesNotRecreateAnImageRemovedAfterItKeptIt(t *testing.T) {
+	c, s := newClient(t)
+	var digest atomic.Pointer[string]
+	var published atomic.Bool
+	ref := testRegistryWithBlobHook(t, "hello from the test layer", func() {
+		d := digest.Load()
+		if d == nil || published.Swap(true) {
+			return
+		}
+		publishAsAnotherPull(t, s, *d)
+	})
+	var removed atomic.Bool
+	c.keptAnother = func(d string) {
+		if err := s.DeleteImage(d); err != nil {
+			t.Errorf("DeleteImage: %v", err)
+			return
+		}
+		removed.Store(true)
+	}
+
+	first, err := c.Pull(context.Background(), ref)
+	if err != nil {
+		t.Fatalf("first Pull: %v", err)
+	}
+	if err := s.DeleteImage(first.Digest); err != nil {
+		t.Fatalf("DeleteImage: %v", err)
+	}
+	digest.Store(&first.Digest)
+
+	_, err = c.Pull(context.Background(), ref)
+	if !removed.Load() {
+		t.Fatal("precondition: the pull did not keep another pull's image")
+	}
+	if err == nil {
+		t.Error("the pull reported success for an image removed under it")
+	}
+	if _, err := os.Lstat(s.ImageDir(first.Digest)); !os.IsNotExist(err) {
+		t.Errorf("the pull recreated the removed image's directory (lstat: %v)", err)
 	}
 }
 
