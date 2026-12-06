@@ -192,7 +192,7 @@ func TestGatewaySurvivesAFrameToAMemberWhoseWriteFailed(t *testing.T) {
 // frame again and keeps the member.
 func TestMemberConnRetriesAFullSocket(t *testing.T) {
 	inner := &fullConn{full: 3, wrote: make(chan []byte, 1)}
-	c := newMemberConn(inner)
+	c := newMemberConn(inner, 0)
 	defer func() { _ = c.Close() }()
 	if _, err := c.Write([]byte("frame")); err != nil {
 		t.Fatalf("Write: %v", err)
@@ -223,7 +223,7 @@ func TestMemberConnResumesAPartialWrite(t *testing.T) {
 		want = append(want, f...)
 	}
 	inner := &partialConn{partial: 7, got: make(chan []byte, 8)}
-	c := newMemberConn(inner)
+	c := newMemberConn(inner, 0)
 	defer func() { _ = c.Close() }()
 	for _, f := range frames {
 		if _, err := c.Write(f); err != nil {
@@ -273,6 +273,33 @@ func (c *partialConn) Write(b []byte) (int, error) {
 }
 
 func (c *partialConn) Close() error { return nil }
+
+// A frame longer than the MTU and its headers is dropped and counted, and
+// the frames around it still go out.
+func TestMemberConnDropsAnOversizeFrame(t *testing.T) {
+	limit := maxMemberFrame(1500)
+	inner := &partialConn{done: true, got: make(chan []byte, 4)}
+	c := newMemberConn(inner, limit)
+	defer func() { _ = c.Close() }()
+	for _, size := range []int{limit, limit + 1, 64} {
+		if _, err := c.Write(make([]byte, size)); err != nil {
+			t.Fatalf("Write of %d bytes: %v", size, err)
+		}
+	}
+	for _, want := range []int{limit, 64} {
+		select {
+		case b := <-inner.got:
+			if len(b) != want {
+				t.Fatalf("the peer got a %d-byte frame, want %d", len(b), want)
+			}
+		case <-time.After(replyWait):
+			t.Fatalf("the %d-byte frame never arrived", want)
+		}
+	}
+	if got := c.dropped.Load(); got != 1 {
+		t.Fatalf("dropped = %d, want 1", got)
+	}
+}
 
 // fullConn answers ENOBUFS to its first full writes, then takes them.
 type fullConn struct {
