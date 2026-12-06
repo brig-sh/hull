@@ -219,7 +219,15 @@ func unpackLayer(layer v1.Layer, rootfsDir string, index int, p *Progress) error
 	log.Debugf("Unpacking layer %d to %s", index, rootfsDir)
 
 	ctx := context.Background()
-	_, err = archive.Apply(ctx, rootfsDir, src, archive.WithFilter(refuseUnroutedTypes))
+	// Whether the filter dropped an entry, which only the manual pass applies.
+	var refused bool
+	_, err = archive.Apply(ctx, rootfsDir, src, archive.WithFilter(func(h *tar.Header) (bool, error) {
+		keep, ferr := refuseUnroutedTypes(h)
+		if !keep {
+			refused = true
+		}
+		return keep, ferr
+	}))
 
 	// Checked before the taxonomy below, and on its own terms: a bomb that
 	// happens to surface through a chown failure must not be classified as the
@@ -260,9 +268,23 @@ func unpackLayer(layer v1.Layer, rootfsDir string, index int, p *Progress) error
 	// therefore runs even when archive.Apply got all the way through, rather
 	// than only when it tripped over a chown it was never going to be allowed
 	// to make.
+	//
+	// Elsewhere, a complete apply still leaves out the hard links the filter
+	// dropped. A Linux pull as root never trips over a chown, and neither does
+	// a layer whose only entries were filtered, so the links would be lost.
+	// The manual pass then applies only the filtered entries. Re-extracting
+	// the files would replace what archive.Apply chowned with files owned by
+	// whoever ran hull.
+	var only func(*tar.Header) bool
 	if !permissionErr && !recordsOwnership {
-		log.Debugf("Layer %d unpacked successfully", index)
-		return nil
+		if !refused {
+			log.Debugf("Layer %d unpacked successfully", index)
+			return nil
+		}
+		only = func(h *tar.Header) bool {
+			keep, _ := refuseUnroutedTypes(h)
+			return !keep
+		}
 	}
 
 	rc2, rerr := layer.Uncompressed()
@@ -279,7 +301,7 @@ func unpackLayer(layer v1.Layer, rootfsDir string, index int, p *Progress) error
 	if permissionErr {
 		second = &progressReader{r: rc2, p: p}
 	}
-	if err := extractTarIgnoreChown(second, rootfsDir); err != nil {
+	if err := extractTar(second, rootfsDir, only); err != nil {
 		return fmt.Errorf("failed to extract layer with fallback: %w", err)
 	}
 
@@ -386,6 +408,158 @@ func fileLookup(rootfsDir, rel string, keyIdx int, key string, minFields int) []
 	return nil
 }
 
+const dirModeMask = fs.ModePerm | fs.ModeSetuid | fs.ModeSetgid | fs.ModeSticky
+
+// errDirModeRestore marks a failure to put a widened directory's mode back.
+// The operation has run by then and may well have succeeded, so a caller that
+// falls back to something else on error has to tell the two apart.
+var errDirModeRestore = errors.New("failed to restore directory mode")
+
+// withWritableDir temporarily adds owner write and search (0300) to a
+// directory that lacks either (such as 0555, 0500, 0644 or 0444) when op hits
+// a permission error. Write alone is not enough: unlinking or creating an
+// entry also resolves the name through the directory, which a 0644 or 0444
+// directory refuses. On macOS, ownership alone does not bypass directory
+// write bits for unprivileged processes (including directory setxattr), and
+// going through root keeps chmod contained within the rootfs.
+func withWritableDir(root *os.Root, dir string, op func() error) (err error) {
+	err = op()
+	if err == nil || !errors.Is(err, fs.ErrPermission) {
+		return err
+	}
+	if dir == "" || dir == "." {
+		return err
+	}
+	fi, statErr := root.Stat(dir)
+	if statErr != nil || !fi.IsDir() {
+		return err
+	}
+	restore := fi.Mode() & dirModeMask
+	if restore&0o300 == 0o300 {
+		return err
+	}
+	if chErr := root.Chmod(dir, restore|0o300); chErr != nil {
+		return err
+	}
+	defer func() {
+		if chErr := root.Chmod(dir, restore); chErr != nil {
+			err = errors.Join(err, fmt.Errorf("%w %s: %w", errDirModeRestore, dir, chErr))
+		}
+	}()
+	return op()
+}
+
+// openInWritableDir runs open under withWritableDir and returns either a file
+// or an error, never both. The retried open can succeed and the restore still
+// fail; the file is closed then rather than handed to a caller that only
+// looks at the error.
+func openInWritableDir(root *os.Root, dir string, open func() (*os.File, error)) (*os.File, error) {
+	var file *os.File
+	err := withWritableDir(root, dir, func() error {
+		var oErr error
+		file, oErr = open()
+		return oErr
+	})
+	if err != nil {
+		if file != nil {
+			_ = file.Close()
+		}
+		return nil, err
+	}
+	return file, nil
+}
+
+// removeAllInRoot deletes name inside root without following or chmodding
+// symlinks, preserving the surviving parent directory's mode bits.
+func removeAllInRoot(root *os.Root, name string) error {
+	err := root.RemoveAll(name)
+	if err == nil || os.IsNotExist(err) {
+		return nil
+	}
+	if !errors.Is(err, fs.ErrPermission) {
+		return err
+	}
+	return withWritableDir(root, filepath.Dir(name), func() error {
+		if rerr := relaxDirsForRemovalInRoot(root, name); rerr != nil {
+			return rerr
+		}
+		rmErr := root.RemoveAll(name)
+		if os.IsNotExist(rmErr) {
+			return nil
+		}
+		return rmErr
+	})
+}
+
+func relaxDirsForRemovalInRoot(root *os.Root, name string) error {
+	fi, err := root.Lstat(name)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if !fi.Mode().IsDir() {
+		return nil
+	}
+	mode := fi.Mode() & dirModeMask
+	if mode|0o700 != mode {
+		if err := root.Chmod(name, mode|0o700); err != nil {
+			return err
+		}
+	}
+	d, err := root.Open(name)
+	if err != nil {
+		return err
+	}
+	children, err := d.Readdirnames(-1)
+	_ = d.Close()
+	if err != nil {
+		return err
+	}
+	for _, child := range children {
+		if err := relaxDirsForRemovalInRoot(root, filepath.Join(name, child)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func mkdirAllInRoot(root *os.Root, dir string, perm os.FileMode) error {
+	err := root.MkdirAll(dir, perm)
+	if err == nil || !errors.Is(err, fs.ErrPermission) {
+		return err
+	}
+	var cur string
+	for _, part := range strings.Split(filepath.Clean(dir), string(os.PathSeparator)) {
+		if part == "" || part == "." {
+			continue
+		}
+		parent := cur
+		if cur == "" {
+			cur = part
+		} else {
+			cur = filepath.Join(cur, part)
+		}
+		if err := withWritableDir(root, parent, func() error {
+			fi, sErr := root.Stat(cur)
+			if sErr == nil {
+				if !fi.IsDir() {
+					return &os.PathError{Op: "mkdir", Path: cur, Err: syscall.ENOTDIR}
+				}
+				return nil
+			}
+			if !os.IsNotExist(sErr) {
+				return sErr
+			}
+			return root.Mkdir(cur, perm)
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // removeForReplace deletes a path so it can be rewritten, coping with the
 // read-only modes that appear inside container layers. Deleting a file depends
 // on the parent directory being writable, not the file, so a read-only parent
@@ -404,24 +578,13 @@ func fileLookup(rootfsDir, rel string, keyIdx int, key string, minFields int) []
 // Both the removal and the relaxing go through root, so a layer cannot point
 // either of them at a host file by planting a symlink first.
 func removeForReplace(root *os.Root, name string) error {
-	err := root.Remove(name)
-	if err == nil || os.IsNotExist(err) {
-		return nil
-	}
-	parent := filepath.Dir(name)
-	fi, statErr := root.Stat(parent)
-	if statErr != nil {
+	return withWritableDir(root, filepath.Dir(name), func() error {
+		err := root.Remove(name)
+		if os.IsNotExist(err) {
+			return nil
+		}
 		return err
-	}
-	restore := fi.Mode() & (fs.ModePerm | fs.ModeSetuid | fs.ModeSetgid | fs.ModeSticky)
-	if chErr := root.Chmod(parent, restore|0o300); chErr != nil {
-		return err
-	}
-	defer func() { _ = root.Chmod(parent, restore) }()
-	if rmErr := root.Remove(name); rmErr != nil && !os.IsNotExist(rmErr) {
-		return rmErr
-	}
-	return nil
+	})
 }
 
 // archiveName turns a tar entry name into a path relative to the rootfs root,
@@ -500,6 +663,12 @@ var (
 // leave a rootfs that is missing exactly the files an attacker chose, and say
 // nothing about it.
 func extractTarIgnoreChown(r io.Reader, rootfsDir string) error {
+	return extractTar(r, rootfsDir, nil)
+}
+
+// extractTar is extractTarIgnoreChown limited to the entries only accepts, or
+// every entry when only is nil.
+func extractTar(r io.Reader, rootfsDir string, only func(*tar.Header) bool) error {
 	root, err := os.OpenRoot(rootfsDir)
 	if err != nil {
 		return fmt.Errorf("failed to open rootfs %s: %w", rootfsDir, err)
@@ -528,6 +697,9 @@ func extractTarIgnoreChown(r io.Reader, rootfsDir string) error {
 		if entries > layerEntryCap {
 			return fmt.Errorf("layer has more than %d entries: refusing to extract %s",
 				layerEntryCap, header.Name)
+		}
+		if only != nil && !only(header) {
+			continue
 		}
 
 		// The entry's path relative to the rootfs root. Every os.Root call
@@ -563,7 +735,7 @@ func extractTarIgnoreChown(r io.Reader, rootfsDir string) error {
 					return fmt.Errorf("failed to apply opaque whiteout in %s: %w", dir, rerr)
 				}
 				for _, n := range names {
-					if err := root.RemoveAll(filepath.Join(dir, n)); err != nil {
+					if err := removeAllInRoot(root, filepath.Join(dir, n)); err != nil {
 						return fmt.Errorf("failed to apply opaque whiteout in %s: %w", dir, err)
 					}
 				}
@@ -580,7 +752,7 @@ func extractTarIgnoreChown(r io.Reader, rootfsDir string) error {
 					return fmt.Errorf("refusing whiteout entry %q: names no target", header.Name)
 				}
 				victim := filepath.Join(dir, trimmed)
-				if err := root.RemoveAll(victim); err != nil {
+				if err := removeAllInRoot(root, victim); err != nil {
 					return fmt.Errorf("failed to apply whiteout for %s: %w", victim, err)
 				}
 			}
@@ -595,7 +767,7 @@ func extractTarIgnoreChown(r io.Reader, rootfsDir string) error {
 		// way: what comes back from the kernel there is a bare "file exists",
 		// which says nothing about which entry asked or why it was refused.
 		if parent := filepath.Dir(name); parent != "." {
-			if err := root.MkdirAll(parent, 0755); err != nil {
+			if err := mkdirAllInRoot(root, parent, 0755); err != nil {
 				return fmt.Errorf("failed to create parent directory %s for %s: %w",
 					parent, header.Name, err)
 			}
@@ -606,8 +778,17 @@ func extractTarIgnoreChown(r io.Reader, rootfsDir string) error {
 		// below lands owned by whoever ran hull. Recorded per entry, right
 		// where the tar header is still in hand.
 		keepAttr := func(symlink bool) {
-			if err := recordGuestAttr(target, uint32(header.Mode),
-				uint32(header.Uid), uint32(header.Gid), symlink); err != nil {
+			record := func() error {
+				return recordGuestAttr(target, uint32(header.Mode),
+					uint32(header.Uid), uint32(header.Gid), symlink)
+			}
+			var err error
+			if header.Typeflag == tar.TypeDir {
+				err = withWritableDir(root, name, record)
+			} else {
+				err = record()
+			}
+			if err != nil {
 				log.Debugf("could not record image ownership for %s: %v", target, err)
 			}
 		}
@@ -625,7 +806,7 @@ func extractTarIgnoreChown(r io.Reader, rootfsDir string) error {
 			// which is why this went unnoticed until vz and qemu -- which
 			// report the host mode straight through -- were the backends in
 			// use.
-			if err := root.MkdirAll(name, 0755); err != nil {
+			if err := mkdirAllInRoot(root, name, 0755); err != nil {
 				return fmt.Errorf("failed to create directory %s: %w", name, err)
 			}
 			dirModes[name] = header.Mode
@@ -687,10 +868,12 @@ func extractTarIgnoreChown(r io.Reader, rootfsDir string) error {
 			// one. The containment is on the other side: any later entry that
 			// tries to walk through this link is resolved by root, and stops
 			// at the rootfs boundary whatever the link says.
-			if err := root.RemoveAll(name); err != nil && !os.IsNotExist(err) {
+			if err := removeAllInRoot(root, name); err != nil {
 				return fmt.Errorf("failed to remove existing symlink %s: %w", name, err)
 			}
-			if err := root.Symlink(header.Linkname, name); err != nil {
+			if err := withWritableDir(root, filepath.Dir(name), func() error {
+				return root.Symlink(header.Linkname, name)
+			}); err != nil {
 				return fmt.Errorf("failed to create symlink %s -> %s: %w", name, header.Linkname, err)
 			}
 			keepAttr(true)
@@ -725,10 +908,17 @@ func extractTarIgnoreChown(r io.Reader, rootfsDir string) error {
 			if fi, lerr := root.Lstat(source); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
 				return fmt.Errorf("refusing hard link %s -> %s: source is a symlink", name, source)
 			}
-			if err := root.RemoveAll(name); err != nil && !os.IsNotExist(err) {
+			if err := removeAllInRoot(root, name); err != nil {
 				return fmt.Errorf("failed to remove existing file %s: %w", name, err)
 			}
-			if err := root.Link(source, name); err != nil {
+			if err := withWritableDir(root, filepath.Dir(name), func() error {
+				return root.Link(source, name)
+			}); err != nil {
+				if errors.Is(err, errDirModeRestore) {
+					// The link may well be in place, and the copy below
+					// would then truncate and rewrite the inode it shares.
+					return fmt.Errorf("failed to hard link %s -> %s: %w", name, source, err)
+				}
 				data, rerr := root.ReadFile(source)
 				if rerr != nil {
 					if os.IsNotExist(rerr) {
@@ -745,7 +935,9 @@ func extractTarIgnoreChown(r io.Reader, rootfsDir string) error {
 				// Written permissively so the record below can be made, then
 				// restricted -- same ordering, and for the same reason, as
 				// the regular-file case above.
-				if werr := root.WriteFile(name, data, 0o644); werr != nil {
+				if werr := withWritableDir(root, filepath.Dir(name), func() error {
+					return root.WriteFile(name, data, 0o644)
+				}); werr != nil {
 					return fmt.Errorf("failed to copy hard link target %s: %w", name, werr)
 				}
 				keepAttr(false)
@@ -843,24 +1035,9 @@ func posixFileMode(mode int64) os.FileMode {
 // widening is not visible in the result and does not depend on the later layer
 // re-stating the directory.
 func createForWrite(root *os.Root, name string) (*os.File, error) {
-	file, err := root.Create(name)
-	if err == nil || !errors.Is(err, fs.ErrPermission) {
-		return file, err
-	}
-	parent := filepath.Dir(name)
-	if parent == "." {
-		return nil, err
-	}
-	fi, statErr := root.Stat(parent)
-	if statErr != nil {
-		return nil, err
-	}
-	restore := fi.Mode() & (fs.ModePerm | fs.ModeSetuid | fs.ModeSetgid | fs.ModeSticky)
-	if chErr := root.Chmod(parent, restore|0o300); chErr != nil {
-		return nil, err
-	}
-	defer func() { _ = root.Chmod(parent, restore) }()
-	return root.Create(name)
+	return openInWritableDir(root, filepath.Dir(name), func() (*os.File, error) {
+		return root.Create(name)
+	})
 }
 
 // rootDirNames lists a directory's entries through root, which os.ReadDir

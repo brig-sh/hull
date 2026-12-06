@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -248,10 +249,22 @@ func New(rootDir string) (*Store, error) {
 	return store, nil
 }
 
-// SaveImage stores image metadata and returns the image directory path
+// SaveImage stores image metadata and returns the image directory path.
+//
+// A pull that finds its digest already complete calls this to record the
+// reference it resolved, on an image other processes may be reading. The
+// file is replaced by a rename, never rewritten in place, and under the store
+// lock, so a reader sees the old metadata or the new and never an empty or
+// half-written file: `hull prune` deletes an image whose metadata it cannot
+// read.
 func (s *Store) SaveImage(digest string, metadata *ImageMetadata) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	unlock, err := s.lockFile()
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
 
 	imageDir := filepath.Join(s.rootDir, "images", digest)
 	if err := os.MkdirAll(imageDir, 0700); err != nil {
@@ -265,17 +278,96 @@ func (s *Store) SaveImage(digest string, metadata *ImageMetadata) (string, error
 	return imageDir, nil
 }
 
+// RefreshImage rewrites the metadata of an image that is already published,
+// as a pull that finds its digest complete does to record the reference it
+// resolved.
+//
+// Unlike SaveImage it never creates the image directory. Another process can
+// remove the image, or be halfway through replacing it, between the caller
+// finding it complete and this call: recreating images/<digest> then left a
+// directory holding only image.json, which made a concurrent commit of the
+// same digest fail with "file exists" and lose the image it had displaced.
+// It returns ErrImageNotFound when the image is no longer there, or its
+// directory has no rootfs, which the caller treats as a cache miss.
+func (s *Store) RefreshImage(digest string, metadata *ImageMetadata) error {
+	if err := ValidateImageDigest(digest); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	unlock, err := s.lockFile()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	imageDir := filepath.Join(s.rootDir, "images", digest)
+	fi, err := os.Stat(imageDir)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("%w: %s", ErrImageNotFound, digest)
+		}
+		return err
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("%w: %s is not a directory", ErrImageNotFound, digest)
+	}
+	// A directory with no rootfs is not an image, whatever else it holds: an
+	// older hull's SaveImage left images/<digest> with only image.json when
+	// it raced an rmi. A pull that kept it for a live holder would keep it for
+	// good. Only the rootfs is checked: a rootfs from an older unpack schema
+	// is still the tree a running guest booted on.
+	rootfs, err := os.Stat(filepath.Join(imageDir, "rootfs"))
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("%w: %s has no rootfs", ErrImageNotFound, digest)
+		}
+		return err
+	}
+	if !rootfs.IsDir() {
+		return fmt.Errorf("%w: %s has no rootfs", ErrImageNotFound, digest)
+	}
+	return WriteImageMetadata(imageDir, metadata)
+}
+
 // WriteImageMetadata writes image.json into an arbitrary directory. The pull
 // path uses this to place the metadata inside the staging directory, so the
 // rename that publishes the rootfs publishes the metadata with it: there is
 // never a moment where one exists without the other.
+//
+// The file is written beside its final name and renamed over it, so a reader
+// never finds it truncated.
 func WriteImageMetadata(dir string, metadata *ImageMetadata) error {
 	data, err := json.MarshalIndent(metadata, "", "  ")
 	if err != nil {
 		return fmt.Errorf("failed to marshal image metadata: %w", err)
 	}
 
-	if err := os.WriteFile(filepath.Join(dir, "image.json"), data, 0600); err != nil {
+	tmp, err := os.CreateTemp(dir, "image.json.tmp-*")
+	if err != nil {
+		return fmt.Errorf("failed to write image metadata: %w", err)
+	}
+	tmpName := tmp.Name()
+	defer func() { _ = os.Remove(tmpName) }()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("failed to write image metadata: %w", err)
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("failed to write image metadata: %w", err)
+	}
+	// Durability before visibility, as in SaveInstance: a rename that lands
+	// before the bytes do leaves an empty image.json after a crash, and
+	// prune deletes an image whose metadata it cannot read.
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("failed to write image metadata: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("failed to write image metadata: %w", err)
+	}
+	if err := os.Rename(tmpName, filepath.Join(dir, "image.json")); err != nil {
 		return fmt.Errorf("failed to write image metadata: %w", err)
 	}
 
@@ -301,8 +393,12 @@ func isStagingDir(name string) bool {
 func (s *Store) ImageComplete(digest string) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return imageDirComplete(filepath.Join(s.rootDir, "images", digest))
+}
 
-	imageDir := filepath.Join(s.rootDir, "images", digest)
+// imageDirComplete is ImageComplete for a caller that already holds the store
+// mutex.
+func imageDirComplete(imageDir string) bool {
 	if _, err := os.Stat(filepath.Join(imageDir, "image.json")); err != nil {
 		return false
 	}
@@ -689,7 +785,9 @@ func (s *Store) DeleteInstance(id string) error {
 	defer s.mu.Unlock()
 
 	instanceDir := filepath.Join(s.rootDir, "instances", id)
-	return os.RemoveAll(instanceDir)
+	// A bundle can hold a clone of an image rootfs, read-only directories
+	// and all.
+	return RemoveTree(instanceDir)
 }
 
 // RootDir returns the root directory of the store

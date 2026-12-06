@@ -46,6 +46,10 @@ type Client struct {
 	// a record left at "running" by a death as live and so keeps the image
 	// for it until something reconciles the record.
 	InstanceLive func(*store.InstanceState) bool
+	// keptAnother runs once a commit has kept the image another pull
+	// published, before this pull records its metadata on it. Tests remove
+	// the image there, as an rmi in another process can.
+	keptAnother func(digest string)
 }
 
 // PullResult contains the result of a successful image pull
@@ -188,6 +192,11 @@ func (c *Client) PullPlatform(ctx context.Context, ref, platformStr string) (*Pu
 	// into its guest, and displacing the directory would pull the root
 	// filesystem out from under it; rmi and prune refuse the same way. The
 	// damaged image is served as is, with the way out in the warning.
+	//
+	// What is published now is what this pull replaces if it unpacks. Read
+	// before the check, so the commit can tell it from an image another pull
+	// publishes in the meantime: see store.CommitPulledImage.
+	replaces := c.store.PublishedImage(digestStr)
 	if c.store.ImageComplete(digestStr) {
 		damaged := c.store.VerifyImage(digestStr)
 		if damaged != nil {
@@ -205,16 +214,24 @@ func (c *Client) PullPlatform(ctx context.Context, ref, platformStr string) (*Pu
 			}
 		}
 		if damaged == nil {
-			log.Debugf("image %s already present, skipping unpack", digestStr)
-			if _, err := c.store.SaveImage(digestStr, metadata); err != nil {
+			// Another process may have removed or replaced the image since
+			// it was found complete. RefreshImage never recreates it; when it
+			// is gone this is an ordinary miss, and the pull unpacks it.
+			err := c.store.RefreshImage(digestStr, metadata)
+			switch {
+			case err == nil:
+				log.Debugf("image %s already present, skipping unpack", digestStr)
+				return &PullResult{
+					Digest:    digestStr,
+					Size:      totalSize,
+					Labels:    labels,
+					Platforms: []string{fmt.Sprintf("%s/%s", config.OS, config.Architecture)},
+				}, nil
+			case errors.Is(err, store.ErrImageNotFound):
+				log.Debugf("image %s was removed while this pull looked at it; unpacking it", digestStr)
+			default:
 				return nil, fmt.Errorf("failed to refresh image metadata: %w", err)
 			}
-			return &PullResult{
-				Digest:    digestStr,
-				Size:      totalSize,
-				Labels:    labels,
-				Platforms: []string{fmt.Sprintf("%s/%s", config.OS, config.Architecture)},
-			}, nil
 		}
 	}
 
@@ -255,7 +272,7 @@ func (c *Client) PullPlatform(ctx context.Context, ref, platformStr string) (*Pu
 	defer func() { _ = staging.Close() }()
 	defer func() {
 		if !published {
-			_ = os.RemoveAll(tmpDir)
+			_ = store.RemoveTree(tmpDir)
 		}
 	}()
 
@@ -295,23 +312,51 @@ func (c *Client) PullPlatform(ctx context.Context, ref, platformStr string) (*Pu
 	if err != nil {
 		return nil, err
 	}
+	kept := false
 	if len(holders) > 0 {
-		log.Warnf("image %s is in use by instances %s, so the image they have is kept as is; "+
-			"stop them and use `hull rmi --force`, or remove them with `hull rm --force`, then pull again",
-			digestStr, strings.Join(holders, ", "))
 		// The image on disk is theirs; the metadata only records what this
-		// pull resolved, as the early skip above records it.
-		if _, err := c.store.SaveImage(digestStr, metadata); err != nil {
+		// pull resolved, as the early skip above records it. A record can
+		// name an image that is not on disk at all, removed with rmi --force
+		// or never pulled here: then there is nothing of theirs to keep, and
+		// this pull's copy is published.
+		err := c.store.RefreshImage(digestStr, metadata)
+		switch {
+		case err == nil:
+			kept = true
+			log.Warnf("image %s is in use by instances %s, so the image they have is kept as is; "+
+				"stop them and use `hull rmi --force`, or remove them with `hull rm --force`, then pull again",
+				digestStr, strings.Join(holders, ", "))
+		case !errors.Is(err, store.ErrImageNotFound):
 			return nil, fmt.Errorf("failed to refresh image metadata: %w", err)
 		}
-	} else {
+	}
+	if !kept {
 		// Publish by swapping directories, under the store lock; see
 		// CommitImage for why neither half is optional, and why it takes
 		// the staging lock to release it itself.
-		if err := c.store.CommitImage(digestStr, tmpDir, staging); err != nil {
+		published, err = c.store.CommitPulledImage(digestStr, tmpDir, staging, replaces)
+		if err != nil {
 			return nil, err
 		}
-		published = true
+		if !published {
+			// Another pull published this digest while this one unpacked, and a
+			// run may be reading it already. This copy goes with the staging
+			// directory; the metadata records what this pull resolved. An rmi
+			// can remove that image before the metadata is written, and
+			// SaveImage would then recreate images/<digest> holding only
+			// image.json.
+			log.Debugf("image %s was published by another pull, keeping it", digestStr)
+			if c.keptAnother != nil {
+				c.keptAnother(digestStr)
+			}
+			err := c.store.RefreshImage(digestStr, metadata)
+			switch {
+			case errors.Is(err, store.ErrImageNotFound):
+				return nil, fmt.Errorf("image %s was removed while this pull published it, pull it again", digestStr)
+			case err != nil:
+				return nil, fmt.Errorf("failed to refresh image metadata: %w", err)
+			}
+		}
 	}
 
 	// Get available platforms

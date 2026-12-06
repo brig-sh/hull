@@ -1,0 +1,239 @@
+// Copyright (c) 2026, NOFire AI
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//go:build darwin || linux
+
+package main
+
+import (
+	"net"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+// Two gateways starting together on a crashed gateway's socket must not both
+// end up listening: the second used to find the socket stale too, unlink the
+// first one's fresh socket, and bind its own, leaving the first serving a
+// path nobody could reach.
+func TestClaimUnixSocketConcurrentClaimsOfAStaleSocket(t *testing.T) {
+	dir := shortSocketDir(t)
+	for i := range 300 {
+		path := socketPath(t, dir, "race.sock")
+		staleSocketFile(t, path)
+		var wg sync.WaitGroup
+		got := make([]net.Listener, 2)
+		for g := range 2 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				got[g], _ = claimUnixSocket(path)
+			}()
+		}
+		wg.Wait()
+		won := 0
+		for _, l := range got {
+			if l != nil {
+				won++
+			}
+		}
+		for _, l := range got {
+			if l != nil {
+				_ = l.Close()
+			}
+		}
+		if won != 1 {
+			t.Fatalf("attempt %d: %d of 2 concurrent claims of one stale socket succeeded, want exactly 1", i, won)
+		}
+	}
+}
+
+// The API socket's claim is serialized the same way.
+func TestClaimOwnerOnlyUnixSocketConcurrentClaimsOfAStaleSocket(t *testing.T) {
+	dir := shortSocketDir(t)
+	for i := range 300 {
+		path := socketPath(t, dir, "api.sock")
+		_ = os.Remove(path) // the gateway removes the API socket, not Close
+		staleSocketFile(t, path)
+		var wg sync.WaitGroup
+		got := make([]net.Listener, 2)
+		for g := range 2 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				got[g], _ = claimOwnerOnlyUnixSocket(path)
+			}()
+		}
+		wg.Wait()
+		won := 0
+		for _, l := range got {
+			if l != nil {
+				won++
+				_ = l.Close()
+			}
+		}
+		if won != 1 {
+			t.Fatalf("attempt %d: %d of 2 concurrent claims of one stale socket succeeded, want exactly 1", i, won)
+		}
+	}
+}
+
+// A claim file is the owner's alone: another user who could open it could
+// flock it, and keep every gateway of the owner's off the socket path.
+func TestSocketClaimIsOwnerOnly(t *testing.T) {
+	dir := shortSocketDir(t)
+	for _, tc := range []struct {
+		name  string
+		claim func(string) (net.Listener, error)
+	}{
+		{"gateway", claimUnixSocket},
+		{"API", claimOwnerOnlyUnixSocket},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := socketPath(t, dir, tc.name+".sock")
+			l, err := tc.claim(path)
+			if err != nil {
+				t.Fatalf("claim: %v", err)
+			}
+			t.Cleanup(func() { _ = l.Close() })
+			fi, err := os.Stat(path + socketClaimSuffix)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := fi.Mode().Perm(); got != 0o600 {
+				t.Errorf("claim file mode is %o, want 600", got)
+			}
+		})
+	}
+}
+
+// brig takes a blocking flock on <gateway socket>.lock around starting and
+// stopping its shared gateway. The claim must not be that file: a gateway
+// holding it for its whole life had brig wait on it forever, and a brig
+// holding it while it started the gateway had the gateway refuse to start.
+// Two claimants of one socket still exclude each other.
+func TestSocketClaimLeavesBrigsLockAlone(t *testing.T) {
+	dir := shortSocketDir(t)
+	for _, tc := range []struct {
+		name  string
+		claim func(string) (net.Listener, error)
+	}{
+		{"gateway", claimUnixSocket},
+		{"API", claimOwnerOnlyUnixSocket},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := socketPath(t, dir, tc.name+".sock")
+			brig, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = brig.Close() })
+			if err := unix.Flock(int(brig.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+				t.Fatalf("flock %s.lock: %v", path, err)
+			}
+
+			l, err := tc.claim(path)
+			if err != nil {
+				t.Fatalf("claim with brig holding %s.lock: %v", path, err)
+			}
+			if _, err := tc.claim(path); err == nil {
+				t.Error("a second claim succeeded while the first is held")
+			}
+			if err := unix.Flock(int(brig.Fd()), unix.LOCK_UN); err != nil {
+				t.Fatal(err)
+			}
+			// brig's flock is blocking; here a held lock fails instead of
+			// hanging the test.
+			again, err := os.OpenFile(path+".lock", os.O_RDWR, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = again.Close() })
+			if err := unix.Flock(int(again.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+				t.Errorf("brig cannot lock %s.lock while the claim is held: %v", path, err)
+			}
+			_ = l.Close()
+			_ = os.Remove(path)
+			l, err = tc.claim(path)
+			if err != nil {
+				t.Fatalf("claim after the first was closed: %v", err)
+			}
+			_ = l.Close()
+		})
+	}
+}
+
+// The claim file is opened without following a link or blocking on a FIFO:
+// either, planted at the claim's name, is refused.
+func TestSocketClaimRefusesALinkOrAFIFO(t *testing.T) {
+	dir := shortSocketDir(t)
+	t.Run("symlink", func(t *testing.T) {
+		path := socketPath(t, dir, "link.sock")
+		target := filepath.Join(dir, "target")
+		if err := os.WriteFile(target, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, path+socketClaimSuffix); err != nil {
+			t.Fatal(err)
+		}
+		if l, err := claimUnixSocket(path); err == nil {
+			_ = l.Close()
+			t.Error("the claim followed a symlink planted at its name")
+		}
+	})
+	t.Run("FIFO", func(t *testing.T) {
+		path := socketPath(t, dir, "fifo.sock")
+		if err := unix.Mkfifo(path+socketClaimSuffix, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() {
+			l, err := claimUnixSocket(path)
+			if err == nil {
+				_ = l.Close()
+			}
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			if err == nil {
+				t.Error("the claim took a FIFO for its lock file")
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("the claim blocked opening a FIFO planted at its name")
+		}
+	})
+}
+
+// Closing a claimed listener twice at once, as an http.Server and the
+// gateway's own deferred close do, must be safe under the race detector.
+func TestClaimedListenerClosesConcurrently(t *testing.T) {
+	dir := shortSocketDir(t)
+	l, err := claimUnixSocket(socketPath(t, dir, "close.sock"))
+	if err != nil {
+		t.Fatalf("claimUnixSocket: %v", err)
+	}
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = l.Close()
+		}()
+	}
+	wg.Wait()
+}

@@ -309,9 +309,8 @@ func icmpEcho4(t *testing.T, m *member, dst string) []byte {
 	return frame
 }
 
-// A guest's ping is answered by the gateway itself: the netstack takes the
-// destination as one of its own addresses and replies, so nothing leaves the
-// host. Under deny-default that means a ping to a blocked address still
+// A guest's ping is answered by the gateway itself: answerEcho replies from
+// the address the guest pinged, so nothing leaves the host. Under deny-default that means a ping to a blocked address still
 // succeeds, and it still tells the guest nothing about the outside world.
 func TestICMPEchoIsAnsweredNotForwarded(t *testing.T) {
 	n, dials := filteredNetwork(t, mustPolicy(t, "deny", nil, nil))
@@ -377,5 +376,36 @@ func TestRejectLogReportsAgainAfterTheInterval(t *testing.T) {
 	}
 	if !l.first("k", start.Add(rejectLogInterval)) {
 		t.Fatal("a repeat once the interval ran out was held back")
+	}
+}
+
+// A ping with a corrupt checksum gets no reply. Frames are handled in order,
+// so if it were answered, its reply would come before the valid ping's.
+func TestICMPEchoWithABadChecksumIsNotAnswered(t *testing.T) {
+	n, _ := filteredNetwork(t, mustPolicy(t, "deny", nil, nil))
+	m := join(t, n)
+	icmpAt := header.EthernetMinimumSize + header.IPv4MinimumSize
+
+	bad := icmpEcho4(t, m, testDst4)
+	header.ICMPv4(bad[icmpAt:]).SetChecksum(header.ICMPv4(bad[icmpAt:]).Checksum() ^ 0x5a5a)
+	good := icmpEcho4(t, m, testDst4)
+	echo := header.ICMPv4(good[icmpAt:])
+	echo.SetSequence(2)
+	echo.SetChecksum(0)
+	echo.SetChecksum(^checksum.Checksum(echo, 0))
+
+	m.send(t, bad)
+	m.send(t, good)
+	reply := m.await(t, "an ICMP echo reply", func(frame []byte) bool {
+		if len(frame) < icmpAt+header.ICMPv4MinimumSize || header.Ethernet(frame).Type() != header.IPv4ProtocolNumber {
+			return false
+		}
+		ip := header.IPv4(frame[header.EthernetMinimumSize:])
+		return ip.Protocol() == uint8(header.ICMPv4ProtocolNumber) &&
+			header.ICMPv4(frame[header.EthernetMinimumSize+int(ip.HeaderLength()):]).Type() == header.ICMPv4EchoReply
+	})
+	ip := header.IPv4(reply[header.EthernetMinimumSize:])
+	if seq := header.ICMPv4(reply[header.EthernetMinimumSize+int(ip.HeaderLength()):]).Sequence(); seq != 2 {
+		t.Errorf("the first echo reply answers sequence %d, want 2: the corrupt ping was answered", seq)
 	}
 }
