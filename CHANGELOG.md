@@ -7,6 +7,12 @@ release. History before v0.1.0-rc21 predates the import of this tree and
 is kept below as it was generated then; v0.1.0-rc19 and rc20 were re-cut
 imports of the same tree as rc21, and rc23 was a version bump only.
 
+## [0.3.2] - 2026-12-06
+
+### Bug Fixes
+
+- Serve an hvi guest's network on a worker thread, take its link down when the gateway goes away, and turn off the offloads a tap's last user left, with hvi 0.1.0-rc.5
+
 ## [0.3.1] - 2026-12-06
 
 ### Bug Fixes
