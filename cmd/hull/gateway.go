@@ -700,12 +700,15 @@ func lockSocketClaim(path string) (*os.File, error) {
 }
 
 // openSocketClaim opens the claim file at lockPath, creating it 0600 when
-// there is none.
+// there is none. The mode is set after the create, so the umask does not
+// change it.
 //
 // The file is the owner's alone. Anyone who can open it can flock it, and a
 // claim file another user can hold is a socket path they can keep every
 // gateway of yours off. One left by another user in a shared directory such
-// as /tmp cannot be opened, and the error names it.
+// as /tmp cannot be opened, and the error names it. So one socket path in a
+// shared sticky directory, used by gateways of several users, is not
+// supported: the first user's claim file keeps the others off it.
 //
 // An existing file is opened without O_CREAT. Linux's protected_regular
 // refuses an O_CREAT open of a file another user owns in a sticky directory,
@@ -722,6 +725,11 @@ func openSocketClaim(lockPath string) (*os.File, error) {
 			fd, err = unix.Open(lockPath, flags|unix.O_CREAT|unix.O_EXCL, 0o600)
 			if errors.Is(err, unix.EEXIST) {
 				continue // another claimant created it first; open theirs
+			}
+			if err == nil {
+				if err = unix.Fchmod(fd, 0o600); err != nil {
+					_ = unix.Close(fd)
+				}
 			}
 		}
 		if err != nil {

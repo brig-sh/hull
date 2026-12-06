@@ -228,6 +228,12 @@ only; see [Building on Linux](build.md#building-on-linux).
 | `--project <name>` | | compose project to supervise, which enables restart policies |
 | `--supervise-interval <dur>` | | liveness poll interval of the supervision loop |
 
+Each socket gets a claim file beside it, `<socket>.claim`, created `0600`. The
+gateway holds a lock on it for as long as the socket is open, and removes the
+socket before it lets go. The file stays after the gateway exits. One socket
+path in a shared sticky directory such as `/tmp`, used by gateways of several
+users, is not supported: the first user's claim file keeps the others off it.
+
 See [networking.md](networking.md) and
 [network-egress.md](network-egress.md).
 
