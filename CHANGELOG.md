@@ -7,7 +7,7 @@ release. History before v0.1.0-rc21 predates the import of this tree and
 is kept below as it was generated then; v0.1.0-rc19 and rc20 were re-cut
 imports of the same tree as rc21, and rc23 was a version bump only.
 
-## [0.3.1] - unreleased
+## [0.3.1] - 2026-12-06
 
 ### Bug Fixes
 
