@@ -4,6 +4,6 @@
 # SHA256SUMS is signed by hvi's tag-release workflow for the tag. The archive
 # must then have the sha below, and its manifest the commit below. The three
 # lines describe one release, so a bump changes all three together.
-HVI_VERSION=0.1.0-rc.5
-HVI_COMMIT=8b99bd1
-HVI_SHA256_AARCH64_APPLE_DARWIN=eb9f637a0640921dcc50434a90f3f8911f154884898e891da1f3e7668da0930d
+HVI_VERSION=0.1.0-rc.6
+HVI_COMMIT=e8c5ad0
+HVI_SHA256_AARCH64_APPLE_DARWIN=28918ccd0627d84028046c1db33969bbd2fd12e3960764984d3ff5fa66638d40
