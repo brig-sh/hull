@@ -88,6 +88,33 @@ credentials at all, so a public image or bundle still works there.
 `HULL_REGISTRY_TOKEN` with `read:packages` covers a genuinely private boot
 bundle.
 
+### Loading a local image
+
+An image built locally, and never pushed, goes in from a `docker save`
+archive, with no registry involved. After `docker build -t my-agent:dev .`,
+either pipe it straight in:
+
+```bash
+docker save my-agent:dev | hull load
+```
+
+or go through a file, which you can keep or copy to another machine:
+
+```bash
+docker save my-agent:dev -o my-agent.tar
+hull load my-agent.tar
+```
+
+Both store it as `my-agent:dev`, the archive's tag; `--tag other:dev` stores it
+under another reference. A piped archive is spooled to a temp file first, so it
+needs that much free space under `$TMPDIR`. `hull load -` reads stdin too.
+
+`hull run my-agent:dev` then finds it in the store as it would a pulled image,
+so the default `--pull missing` boots it without going to a registry, and
+`--pull always` would try one. A tag is matched as written, so run it by the
+reference it was loaded under. An archive with several images needs `--tag`
+naming one of them.
+
 ## Which kernel gets booted
 
 hull decides in this order:
