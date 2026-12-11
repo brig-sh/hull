@@ -33,8 +33,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/NOFireAI/urunit/go/agentproto"
 	"github.com/compose-spec/compose-go/v2/types"
-	"github.com/urunc-dev/urunc/pkg/agentproto"
 )
 
 func durPtr(d time.Duration) *types.Duration {

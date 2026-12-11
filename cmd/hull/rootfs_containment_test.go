@@ -134,7 +134,7 @@ func newRootfs(t *testing.T) (base, rootfs string) {
 // The two urunit.conf writes (Vz and QEMU) and the two init wrappers all write
 // a hull-chosen name into a directory the image controls, so all four are the
 // same exposure. The content of urunit.conf is substantially the image's own:
-// BuildUrunitConfig embeds ociSpec.Process.Env.
+// the urunit config embeds ociSpec.Process.Env.
 func TestRootfsWriteRefusesImagePlantedLinks(t *testing.T) {
 	for name, tc := range map[string]struct {
 		entry string

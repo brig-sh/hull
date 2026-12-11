@@ -5,6 +5,7 @@ go 1.26.11
 godebug multipathtcp=0
 
 require (
+	github.com/NOFireAI/urunit/go v0.0.0-20261211201205-4245bf92977d
 	github.com/brig-sh/hull/pkg/telemetry v0.0.0-00010101000000-000000000000
 	github.com/compose-spec/compose-go/v2 v2.14.0
 	github.com/containerd/containerd/v2 v2.4.2
