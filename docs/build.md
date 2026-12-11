@@ -955,61 +955,55 @@ afterwards.
 
 ## The urunc dependency
 
-hull consumes [urunc](https://github.com/urunc-dev/urunc) as a Go dependency.
-The darwin work hull needs, the Vz backend, exec, console, the GUI window flags,
-the HVI backend and the generic container initrd, lives on the `brig` branch of
-[NOFireAI/urunc_fork](https://github.com/NOFireAI/urunc_fork). That branch is
-urunc main with the brig line on top. The fork keeps the module path
-`github.com/urunc-dev/urunc`, so `go.mod` requires that path and a `replace`
-takes it from the fork. Both name the same commit of the branch, as a
-pseudo-version:
+hull's root module does not import [urunc](https://github.com/urunc-dev/urunc).
+hull builds the VMM argv, the guest command lines, the QMP client and the
+container initrd itself (`internal/hypervisors`, `internal/unikernels`,
+`internal/qmp`, `internal/initrd`). It takes the exec protocol and the terminal
+filter from urunit's Go module, `github.com/NOFireAI/urunit/go`.
+
+urunc is pinned in one place, `internal/urunckeys/go.mod`: the urunc the
+brig-standalone-linux bundle ships, which hull drives through containerd on
+Linux. That urunc is the `brig` branch of
+[NOFireAI/urunc_fork](https://github.com/NOFireAI/urunc_fork): upstream urunc
+with the brig line on top. The fork keeps the module path
+`github.com/urunc-dev/urunc`, so the module requires that path and a `replace`
+takes it from the fork. Both name the same commit, as a pseudo-version:
 
 ```
 require github.com/urunc-dev/urunc v0.8.2-0.<date>-<sha>
 replace github.com/urunc-dev/urunc => github.com/NOFireAI/urunc_fork v0.8.2-0.<date>-<sha>
 ```
 
-The replace has no version on its left side, so Go never fetches upstream
-urunc at the required version. When the branch moves, refresh the pin **by
-commit**, not by branch name:
+When the branch moves, refresh the pin **by commit**, not by branch name:
 
 ```bash
+cd internal/urunckeys
 v=$(GOPROXY=direct go list -m -f '{{.Version}}' github.com/NOFireAI/urunc_fork@<sha>)
 go mod edit -require github.com/urunc-dev/urunc@$v \
   -replace github.com/urunc-dev/urunc=github.com/NOFireAI/urunc_fork@$v
-go mod tidy
+GOWORK=off go mod tidy
 ```
 
-A `replace` applies only in the module that declares it. hull's root module is
-not imported by anything today; a module that does import one of its packages
-(`pkg/store`, `pkg/ociclient`) has to carry the same `replace`, since the
-required pseudo-version does not exist in urunc-dev/urunc.
+The same commit is `URUNC_REF` in boot-assets' `PINS` and `URUNC_REF_DEFAULT`
+in the bundle's `scripts/build-bundle.sh`. boot-assets'
+`ci/check-pin-coherence.sh` compares the first two, and the bundle's build
+refuses a hull whose pin names another commit. Move them together.
 
-Check that the pseudo-version ends in that commit. The same commit is
-`URUNC_REF` in boot-assets' `PINS` and in community-images' `images/agent.mk`,
-and boot-assets' `ci/check-pin-coherence.sh` compares the three. Move them
-together.
-
-A pseudo-version only lives while its commit is reachable in the fork. Once
-the darwin work is in a tagged urunc release, require that tag and drop the
-`replace`.
-
-For local development against a live checkout, use an uncommitted `go.work`,
-which is gitignored, rather than editing `go.mod`:
+For local development against a live urunit checkout, use an uncommitted
+`go.work`, which is gitignored, rather than editing `go.mod`:
 
 ```
 go 1.26.11
 
 use (
 	.
-	/path/to/urunc
+	/path/to/urunit/go
 )
 ```
 
 ### The bundle's urunc on Linux
 
-The urunc the root `go.mod` requires serves the macOS backends alone. On
-Linux hull reaches urunc only through containerd, and runs whatever urunc
+On Linux hull reaches urunc only through containerd, and runs whatever urunc
 the brig-standalone-linux bundle installs. hull writes every `com.urunc.unikernel.*` annotation that urunc
 reads into the spec, since urunc's shim copies any the spec lacks from the
 image, and keeps images from setting the ones urunc reads from the spec

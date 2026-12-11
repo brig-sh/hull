@@ -124,11 +124,14 @@ with `--gateway-sock`. See [networking.md](networking.md) and
 | `internal/bootassets` | fetching and verifying the generic kernel and initrd |
 | `internal/compose` | Compose file loading and the unsupported-key warnings |
 | `internal/netgw` | the gateway's netstack, DNS and egress filter |
+| `internal/hypervisors` | the VMM argv for `vz`, `hvi` and `qemu` |
+| `internal/unikernels` | the guest kernel command lines |
+| `internal/qmp` | the QMP client for `qemu` and `vz` |
+| `internal/initrd` | the generic container boot initrd |
 | `pkg/telemetry` | the telemetry client, a module of its own that brig links too |
 | `vz-runner` | the Swift runner for the `vz` backend |
 | `hvi.pin` | the `hvi` VMM release hull ships, fetched by `scripts/fetch-hvi.sh` |
 
-hull consumes [urunc](https://github.com/urunc-dev/urunc) as a Go dependency
-for the darwin hypervisor backends and the generic container initrd. It takes
-urunc from a commit of the `brig` branch of NOFireAI/urunc_fork, not from a
-tagged release; see [build.md](build.md#the-urunc-dependency).
+hull's root module does not import urunc. `internal/urunckeys` pins the urunc
+the Linux bundle ships, a commit of the `brig` branch of NOFireAI/urunc_fork;
+see [build.md](build.md#the-urunc-dependency).

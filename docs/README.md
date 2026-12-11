@@ -56,9 +56,9 @@ have never run hull.
 
 hull delegates work to three projects with their own documentation:
 
-- [urunc](https://github.com/urunc-dev/urunc) supplies the darwin hypervisor
-  backends and the generic container initrd. hull pins a specific commit; see
-  [build.md](build.md#the-urunc-dependency).
+- [urunc](https://github.com/urunc-dev/urunc) runs hull's guests on Linux,
+  where the brig-standalone-linux bundle installs it. hull pins that commit in
+  `internal/urunckeys`; see [build.md](build.md#the-urunc-dependency).
 - [hvi](https://github.com/brig-sh/hvi-vmm) is the Rust VMM behind the `hvi`
   backend. hull ships the signed release that `hvi.pin` names.
 - [brig](https://github.com/brig-sh/brig) drives hull on macOS. If you came
