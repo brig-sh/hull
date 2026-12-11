@@ -22,9 +22,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/brig-sh/hull/internal/hypervisors"
 	"github.com/brig-sh/hull/pkg/store"
 	"github.com/urfave/cli/v3"
-	"github.com/urunc-dev/urunc/pkg/unikontainers/hypervisors"
 )
 
 // The helper reports its own PID independently of state.json, writes a console

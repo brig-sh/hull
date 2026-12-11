@@ -23,7 +23,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/urunc-dev/urunc/pkg/unikontainers/hypervisors"
+	"github.com/brig-sh/hull/internal/hypervisors"
 )
 
 func TestContainerBootResolver(t *testing.T) {

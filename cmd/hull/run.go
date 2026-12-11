@@ -37,15 +37,13 @@ import (
 
 	"github.com/NOFireAI/urunit/go/urunitconf"
 	"github.com/brig-sh/hull/internal/bootassets"
+	"github.com/brig-sh/hull/internal/hypervisors"
+	"github.com/brig-sh/hull/internal/unikernels"
 	"github.com/brig-sh/hull/pkg/ociclient"
 	"github.com/brig-sh/hull/pkg/store"
 	"github.com/urfave/cli/v3"
 	"github.com/urunc-dev/urunc/pkg/qmp"
-	"github.com/urunc-dev/urunc/pkg/unikontainers"
-	"github.com/urunc-dev/urunc/pkg/unikontainers/hypervisors"
 	"github.com/urunc-dev/urunc/pkg/unikontainers/initrd"
-	"github.com/urunc-dev/urunc/pkg/unikontainers/types"
-	"github.com/urunc-dev/urunc/pkg/unikontainers/unikernels"
 	"golang.org/x/sys/unix"
 
 	"encoding/base64"
@@ -482,14 +480,6 @@ func runInstance(ctx context.Context, cmd *cli.Command) error {
 		log.Debugf("Command override: %v", ociSpec.Process.Args)
 	}
 
-	// Load urunc config
-	uruncCfg, _ := unikontainers.LoadUruncConfig(unikontainers.UruncConfigPath)
-	if uruncCfg == nil {
-		uruncCfg = &unikontainers.UruncConfig{
-			Monitors: map[string]types.MonitorConfig{},
-		}
-	}
-
 	// Determine VMM and unikernel types from annotations or CLI override
 	// Default to QEMU for backward compatibility
 	var vmmType hypervisors.VmmType
@@ -568,7 +558,7 @@ func runInstance(ctx context.Context, cmd *cli.Command) error {
 	unikernelType, unikernelTypeDeclared := unikernelFamily(ociSpec.Annotations, containerBoot)
 
 	// Create VMM instance
-	vmm, err := hypervisors.NewVMM(vmmType, uruncCfg.Monitors)
+	vmm, err := hypervisors.NewVMM(vmmType)
 	if err != nil {
 		return fmt.Errorf("failed to create VMM: %w", err)
 	}
@@ -588,17 +578,17 @@ func runInstance(ctx context.Context, cmd *cli.Command) error {
 		vzD.SetQMPSocket(qmpSocket)
 	}
 
-	// Create unikernel instance
-	unikernel, err := unikernels.New(unikernelType)
-	if err != nil {
-		return fmt.Errorf("failed to create unikernel instance: %w", err)
+	// A declared family other than linux gets its command line from
+	// unikernels; see unikernelCommandLine.
+	var unikernel unikernels.Unikernel
+	if unikernelTypeDeclared && unikernelType != "linux" {
+		unikernel, err = unikernels.New(unikernelType)
+		if err != nil {
+			return fmt.Errorf("failed to create unikernel instance: %w", err)
+		}
 	}
 
-	// Container entrypoint. The unikernel object is used only to build monitor
-	// CLI args in vmm.BuildExecCmd; the darwin runner constructs its own kernel
-	// command line and urunit config below (with macOS-specific init wrappers),
-	// so we deliberately do not call unikernel.Init here — its Init would run
-	// the shared setupUrunitConfig, which the product handles itself.
+	// Container entrypoint.
 	cmdLine := ociSpec.Process.Args
 	if len(cmdLine) == 0 {
 		cmdLine = []string{"/bin/sh"}
@@ -609,7 +599,7 @@ func runInstance(ctx context.Context, cmd *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	netParams := types.NetDevParams{
+	netParams := hypervisors.NetDevParams{
 		MAC: mac,
 	}
 
@@ -765,7 +755,7 @@ func runInstance(ctx context.Context, cmd *cli.Command) error {
 	// /init finds them by serial from the /urunc-rootfs-lower and
 	// /urunc-rootfs-upper markers.
 	containerRootfsLower := ""
-	var containerBlockDevs []types.BlockDevSpec
+	var containerBlockDevs []hypervisors.BlockDevSpec
 	rootfsMode := os.Getenv("HULL_ROOTFS_MODE")
 	switch rootfsMode {
 	case "", rootfsModeOverlayBlock:
@@ -1161,10 +1151,7 @@ exec %s "$@"
 		case rootfsDiskImage != "":
 			root = containerRootBlock
 		}
-		kernelCmdline, err = containerBootCmdline(vmmType, root, guestNet, ociSpec.Hostname, cmdLine)
-		if err != nil {
-			return err
-		}
+		kernelCmdline = containerBootCmdline(vmmType, root, guestNet, ociSpec.Hostname)
 	} else if rootfsDir != "" && vmmType == hypervisors.VzVmm {
 		// Vz: virtiofs rootfs boot (no initramfs)
 		kernelCmdline = fmt.Sprintf("root=rootfs rootfstype=virtiofs rw console=%s", consoleDev) + ipArg
@@ -1414,8 +1401,7 @@ exec %s "$@"
 		warnUnikernelRootfsUnusable(unikernel, unikernelType, unikernelRootfs)
 		rootfsType := unikernelRootfs
 		line, err := unikernelCommandLine(unikernelType, ociSpec.Annotations,
-			ociSpec.Process.Env, string(vmmType), initrdPath, rootfsType, netParams,
-			userCmdOverride)
+			ociSpec.Process.Env, rootfsType, netParams, userCmdOverride)
 		if err != nil {
 			return err
 		}
@@ -1435,12 +1421,12 @@ exec %s "$@"
 
 	// Wire the parsed shares into the VMM arguments: each share is a tagged
 	// export (virtiofs on Vz, 9p on QEMU) mounted by the init wrapper.
-	sharedfsParams := types.SharedfsParams{}
+	sharedfsParams := hypervisors.SharedfsParams{}
 	switch {
 	case overlayBlock:
 		// The root comes from disks; there is no rootfs share to export.
 	case containerBoot && rootfsDir != "":
-		sharedfsParams = types.SharedfsParams{
+		sharedfsParams = hypervisors.SharedfsParams{
 			Type: "virtiofs", Path: rootfsDir, Tag: "rootfs", ReadOnly: !containerRootfsDirect,
 		}
 	case unikernelRootfs == "9pfs" && rootfsDir != "":
@@ -1448,13 +1434,13 @@ exec %s "$@"
 		// exist, under the tag the guest's fstab names. Unikraft's renderer
 		// writes vfs.fstab=[ "fs0:/:9pfs:::" ], so the tag is fs0, not the
 		// "rootfs" the container path uses.
-		sharedfsParams = types.SharedfsParams{
+		sharedfsParams = hypervisors.SharedfsParams{
 			Type: "9pfs", Path: rootfsDir, Tag: "fs0",
 		}
 	}
-	var sharedDirParams []types.SharedDirParams
+	var sharedDirParams []hypervisors.SharedDirParams
 	for _, sh := range shares {
-		sharedDirParams = append(sharedDirParams, types.SharedDirParams{
+		sharedDirParams = append(sharedDirParams, hypervisors.SharedDirParams{
 			Path: sh.host, Tag: sh.tag, ReadOnly: sh.readOnly,
 		})
 		log.Debugf("Shared directory: host=%s guest=%s tag=%s readOnly=%t",
@@ -1467,7 +1453,7 @@ exec %s "$@"
 	blockDevPath := rootfsDiskImage
 	switch containerRootfsUpper {
 	case "virtiofs":
-		sharedDirParams = append(sharedDirParams, types.SharedDirParams{
+		sharedDirParams = append(sharedDirParams, hypervisors.SharedDirParams{
 			Path: containerRootfsUpperPath, Tag: "rootfs-upper",
 		})
 	case "block":
@@ -1490,7 +1476,7 @@ exec %s "$@"
 		unikernelPath = filepath.Join(bundleRootfs, "unikernel")
 	}
 
-	execArgs := types.ExecArgs{
+	execArgs := hypervisors.ExecArgs{
 		ContainerID:   instanceName,
 		UnikernelPath: unikernelPath,
 		KernelPath:    kernelPath,
@@ -1498,7 +1484,6 @@ exec %s "$@"
 		RootfsPath:    rootfsDir,
 		BlockDevPath:  blockDevPath,
 		BlockDevs:     containerBlockDevs,
-		LogFile:       logFile,
 		AgentSockPath: s.InstanceAgentSocket(instanceName),
 		GUI:           gui,
 		GUITitle:      guiTitle,
@@ -1518,7 +1503,7 @@ exec %s "$@"
 	}
 
 	// Build VMM command
-	cmdArgs, err := vmm.BuildExecCmd(execArgs, unikernel)
+	cmdArgs, err := vmm.BuildExecCmd(execArgs)
 	if err != nil {
 		return fmt.Errorf("failed to build VMM command: %w", err)
 	}
@@ -2943,20 +2928,15 @@ const (
 // check as in kernelIPArg and initrdHostname, so the two lines and
 // /urunc-hostname name the same host. One that fails it is left out, and
 // urunc puts its default, urunc, there.
-func containerBootCmdline(vmm hypervisors.VmmType, root string, guestNet unikernels.LinuxNet, hostname string, cmd []string) (string, error) {
+func containerBootCmdline(vmm hypervisors.VmmType, root string, guestNet unikernels.LinuxNet, hostname string) string {
 	if !validHostname(hostname) {
 		hostname = ""
 	}
 	l := &unikernels.Linux{
-		Monitor:       string(vmm),
-		RootFsType:    root,
-		ContainerBoot: true,
-		InitrdConf:    true,
-		// hull's console has always shown the kernel's boot messages.
-		Verbose:    true,
+		Monitor:    string(vmm),
+		RootFsType: root,
 		Net:        guestNet,
 		Hostname:   hostname,
-		ProcConfig: types.ProcessConfig{Args: cmd},
 	}
 	if root == containerRootBlock {
 		l.RootFsFsType = "ext4"
@@ -2970,9 +2950,8 @@ func containerBootCmdline(vmm hypervisors.VmmType, root string, guestNet unikern
 // hull builds a Linux command line everywhere else: rdinit=, console=, and an
 // ip= argument for the address. A unikernel reads none of that. urunc knows
 // each family's convention -- Unikraft takes netdev.* and vfs.* library
-// parameters ahead of a "--" separator -- and hull already depends on it for
-// the monitor arguments, so the line comes from there rather than from a
-// second implementation here.
+// parameters ahead of a "--" separator -- and hull keeps that rendering in
+// internal/unikernels, copied from urunc.
 //
 // One thing the rendered line depends on is easy to mistake for noise:
 // urunc emits a leading console= parameter that Unikraft/arm64 does not act
@@ -2982,13 +2961,8 @@ func containerBootCmdline(vmm hypervisors.VmmType, root string, guestNet unikern
 // symptom is `nginx: invalid option: "-"`. The console= token is what
 // guarantees the count is never zero.
 func unikernelCommandLine(unikernelType string,
-	annotations map[string]string, env []string, monitor, initrdPath,
-	rootfsType string, net types.NetDevParams, userArgs []string) (string, error) {
-	// Its own instance, not the caller's. Init writes Monitor and the network
-	// and rootfs fields onto the Unikernel it is given, and the caller hands
-	// the same value to vmm.BuildExecCmd, which switches on those fields to
-	// pick a family's monitor arguments. Mutating it here would change how
-	// the VMM is invoked as a side effect of rendering a string.
+	annotations map[string]string, env []string,
+	rootfsType string, net hypervisors.NetDevParams, userArgs []string) (string, error) {
 	builder, err := unikernels.New(unikernelType)
 	if err != nil {
 		return "", fmt.Errorf("failed to create %s unikernel instance: %w", unikernelType, err)
@@ -3015,14 +2989,14 @@ func unikernelCommandLine(unikernelType string,
 	// A missing or unparsable version is not fatal: the builder falls back to
 	// the current argument spelling and says so, which beats refusing to boot
 	// a guest over the version string in its own annotation.
-	err = builder.Init(types.UnikernelParams{
+	err = builder.Init(unikernels.Params{
 		CmdLine:    appArgs,
 		EnvVars:    env,
-		Monitor:    monitor,
 		Version:    annotations["com.urunc.unikernel.version"],
-		InitrdPath: initrdPath,
-		Net:        net,
-		Rootfs:     types.RootfsParams{Type: rootfsType},
+		RootfsType: rootfsType,
+		IP:         net.IP,
+		Mask:       net.Mask,
+		Gateway:    net.Gateway,
 	})
 	switch {
 	case err == nil:
@@ -3164,7 +3138,7 @@ func unikernelEnvSupported(family string, env []string) error {
 // "initrd" is not asked of SupportsFS. It is not a shared filesystem, and the
 // renderers act on it directly: Unikraft emits vfs.fstab=[ "initrd0:..." ]
 // for it while SupportsFS reports only 9pfs.
-func warnUnikernelRootfsUnusable(unikernel types.Unikernel, family, rootfsType string) {
+func warnUnikernelRootfsUnusable(unikernel unikernels.Unikernel, family, rootfsType string) {
 	switch rootfsType {
 	case "", "initrd":
 		return

@@ -28,9 +28,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/brig-sh/hull/internal/hypervisors"
 	"github.com/brig-sh/hull/pkg/store"
 	"github.com/urfave/cli/v3"
-	"github.com/urunc-dev/urunc/pkg/unikontainers/hypervisors"
 )
 
 // Checkpoint artifact names inside <instance>/checkpoint/ — must match

@@ -22,7 +22,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/urunc-dev/urunc/pkg/unikontainers/hypervisors"
+	"github.com/brig-sh/hull/internal/hypervisors"
 )
 
 // HULL_HVI_ROOTFS_UPPER applies to an hvi container boot with a virtiofs root.

@@ -46,8 +46,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/brig-sh/hull/internal/hypervisors"
 	"github.com/urfave/cli/v3"
-	"github.com/urunc-dev/urunc/pkg/unikontainers/hypervisors"
 
 	"github.com/brig-sh/hull/pkg/store"
 )
