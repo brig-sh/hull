@@ -27,8 +27,8 @@ import (
 	"sync"
 	"syscall"
 
+	"github.com/NOFireAI/urunit/go/agentproto"
 	"github.com/urfave/cli/v3"
-	"github.com/urunc-dev/urunc/pkg/agentproto"
 )
 
 // execUserUsage is the help of exec's --user. macOS hull hands the user to

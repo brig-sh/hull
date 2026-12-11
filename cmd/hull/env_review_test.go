@@ -29,7 +29,7 @@ import (
 // --- review finding: the resolved value lands on disk world-readable ---------
 //
 // `--env KEY` keeps a secret out of argv, but on the `run` path the resolved
-// value flows into BuildUrunitConfig and is written as urunit.conf. Those
+// value flows into the urunit config and is written as urunit.conf. Those
 // writes use 0644, so any local user can read the token out of
 // <store>/instances/<id>/bundle/rootfs/urunit.conf for the lifetime of the
 // instance. The store root is created 0700, but MkdirAll does not tighten a

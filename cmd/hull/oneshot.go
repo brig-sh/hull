@@ -39,8 +39,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/NOFireAI/urunit/go/agentproto"
 	"github.com/compose-spec/compose-go/v2/types"
-	"github.com/urunc-dev/urunc/pkg/agentproto"
 
 	"github.com/brig-sh/hull/internal/compose"
 	"github.com/brig-sh/hull/pkg/store"

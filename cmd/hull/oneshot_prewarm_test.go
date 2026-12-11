@@ -31,8 +31,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/NOFireAI/urunit/go/agentproto"
 	"github.com/brig-sh/hull/pkg/store"
-	"github.com/urunc-dev/urunc/pkg/agentproto"
 )
 
 // fakeAgent listens on the instance's agent socket. The first eofs

@@ -22,12 +22,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+
+	"github.com/NOFireAI/urunit/go/termfilter"
 )
 
 // --- the seam ----------------------------------------------------------------
 //
-// vz-runner/Sources/main.swift ports the exact policy in exec.go's
-// sanitizeTerminalBytes to Swift, for the guest console `hull run` wires
+// vz-runner/Sources/main.swift ports the exact policy in urunit's
+// termfilter to Swift, for the guest console `hull run` wires
 // straight to the operator's terminal in foreground mode. `vz-runner
 // --filter-selftest` (main.swift:1396) reads stdin, runs it through that
 // Swift TerminalSanitizer, writes the result to stdout, and exits -- the
@@ -259,7 +261,7 @@ func terminalContractCorpus() []filterCase {
 // implementations of the same written policy and checks each against its own
 // hand-derived expectation as well as against each other.
 //
-// Regression this catches: either sanitizeTerminalBytes (Go, exec.go) or
+// Regression this catches: either termfilter.Sanitize (Go, urunit) or
 // TerminalSanitizer (Swift, main.swift) drifting from the documented policy,
 // or the two silently drifting from each other -- e.g. one side starting to
 // allow a clipboard query, or dropping an OSC 52 SET and breaking copy/paste,
@@ -270,7 +272,7 @@ func TestTerminalFilterMatchesSwiftBinary(t *testing.T) {
 
 	for _, tc := range terminalContractCorpus() {
 		t.Run(tc.name, func(t *testing.T) {
-			goOut, _ := sanitizeTerminalBytes(tc.in)
+			goOut := []byte(termfilter.Sanitize(string(tc.in)))
 			swiftOut := runSwiftFilter(t, bin, tc.in)
 
 			if !bytes.Equal(goOut, tc.want) {
@@ -310,16 +312,16 @@ func TestTerminalFilterMatchesSwiftBinary(t *testing.T) {
 // buffering is what actually gets exercised split, via terminalSanitizer.Write
 // called once per chunk -- the same API guestTerminalWriter wraps.
 
-// writeChunked drives a fresh terminalSanitizer with each of chunks in turn,
+// writeChunked drives a fresh termfilter.NewWriter with each of chunks in turn,
 // the way successive agent-protocol frames would, and returns everything it
 // wrote out.
 func writeChunked(t *testing.T, chunks ...[]byte) []byte {
 	t.Helper()
 	var buf bytes.Buffer
-	ts := &terminalSanitizer{w: &buf}
+	ts := termfilter.NewWriter(&buf)
 	for _, c := range chunks {
 		if _, err := ts.Write(c); err != nil {
-			t.Fatalf("terminalSanitizer.Write: %v", err)
+			t.Fatalf("termfilter write: %v", err)
 		}
 	}
 	return buf.Bytes()

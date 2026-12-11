@@ -35,6 +35,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/NOFireAI/urunit/go/urunitconf"
 	"github.com/brig-sh/hull/internal/bootassets"
 	"github.com/brig-sh/hull/pkg/ociclient"
 	"github.com/brig-sh/hull/pkg/store"
@@ -912,7 +913,7 @@ func runInstance(ctx context.Context, cmd *cli.Command) error {
 			}
 			var injects []blockInject
 			if strings.Contains(initBin, "urunit") {
-				urunitConf := unikernels.BuildUrunitConfig(ociSpec.Process.Env, procConfig(ociSpec.Process.User.UID, ociSpec.Process.User.GID, ociSpec.Process.Cwd), nil, "")
+				urunitConf := urunitconf.Config{Env: ociSpec.Process.Env, Proc: procConfig(ociSpec.Process.User.UID, ociSpec.Process.User.GID, ociSpec.Process.Cwd)}.String()
 				injects = append(injects, blockInject{
 					guestPath: "/urunit.conf", content: []byte(urunitConf), mode: 0o600,
 				})
@@ -1179,10 +1180,10 @@ exec %s "$@"
 		// If init is urunit, generate urunit.conf and create an init wrapper
 		// that mounts /dev/pts (for pty support) before execing urunit.
 		if strings.Contains(initBin, "urunit") {
-			urunitConf := unikernels.BuildUrunitConfig(ociSpec.Process.Env, procConfig(ociSpec.Process.User.UID, ociSpec.Process.User.GID, ociSpec.Process.Cwd), nil, "")
+			urunitConf := urunitconf.Config{Env: ociSpec.Process.Env, Proc: procConfig(ociSpec.Process.User.UID, ociSpec.Process.User.GID, ociSpec.Process.Cwd)}.String()
 			// Through the rootfs, not joined onto it: an image is free to ship
 			// "urunit.conf" as a symlink to a host file, and this content is
-			// substantially the image's own (BuildUrunitConfig embeds the
+			// substantially the image's own (the urunit config embeds the
 			// image's environment). An ordinary write failure is still only a
 			// warning -- the guest boots without the config -- but a planted
 			// path is the image aiming hull at the host and stops the run.
@@ -1310,7 +1311,7 @@ exec %s "$@"
 		}
 
 		if strings.Contains(initBin, "urunit") {
-			urunitConf := unikernels.BuildUrunitConfig(ociSpec.Process.Env, procConfig(ociSpec.Process.User.UID, ociSpec.Process.User.GID, ociSpec.Process.Cwd), nil, "")
+			urunitConf := urunitconf.Config{Env: ociSpec.Process.Env, Proc: procConfig(ociSpec.Process.User.UID, ociSpec.Process.User.GID, ociSpec.Process.Cwd)}.String()
 			// Contained exactly as on the Vz path above -- the 9pfs rootfs is
 			// the same unpacked image, planted symlinks and all.
 			if err := writeIntoRootfs(rootfsDir, "urunit.conf", []byte(urunitConf), 0600); err != nil {
@@ -2154,7 +2155,7 @@ func imageCarriesKernel(annotations map[string]string) bool {
 // which used filepath.Join and plain os.WriteFile: an image shipping
 // "urunit.conf" as a symlink to a file in the caller's home had hull truncate
 // and rewrite that file, with content the image largely chose
-// (BuildUrunitConfig embeds the image's own environment).
+// (the urunit config embeds the image's own environment).
 //
 // This is a refusal, not an I/O error, and callers must not carry on past it:
 // continuing means an image aimed hull at a host path and hull said nothing.
@@ -2892,15 +2893,15 @@ func dirSizeBytes(path string) (int64, error) {
 	return total, err
 }
 
-// procConfig adapts an OCI process spec to the shared unikernel process
-// config, defaulting the working directory to "/". The urunit config blob
-// itself is rendered by the shared unikernels.BuildUrunitConfig so the darwin
-// product and the Linux engine emit an identical format.
-func procConfig(uid, gid uint32, cwd string) types.ProcessConfig {
+// procConfig adapts an OCI process spec to the urunit process config,
+// defaulting the working directory to "/". The urunit config blob itself is
+// rendered by urunit's own urunitconf, so hull and urunc emit an identical
+// format.
+func procConfig(uid, gid uint32, cwd string) urunitconf.Process {
 	if cwd == "" {
 		cwd = "/"
 	}
-	return types.ProcessConfig{UID: uid, GID: gid, WorkDir: cwd}
+	return urunitconf.Process{UID: uid, GID: gid, WorkDir: cwd}
 }
 
 // kernelIPArg returns the kernel's ip= for net, with a leading space, or ""
