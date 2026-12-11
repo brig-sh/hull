@@ -30,8 +30,8 @@ import (
 
 	"github.com/urfave/cli/v3"
 
+	"github.com/brig-sh/hull/internal/qmp"
 	"github.com/brig-sh/hull/pkg/store"
-	"github.com/urunc-dev/urunc/pkg/qmp"
 )
 
 // markStopped records a deliberate stop: the instance ended, and it ended
