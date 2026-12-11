@@ -25,8 +25,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/urunc-dev/urunc/pkg/unikontainers/hypervisors"
-	"github.com/urunc-dev/urunc/pkg/unikontainers/types"
+	"github.com/brig-sh/hull/internal/hypervisors"
 )
 
 // rootfsUpperDiskSize is the apparent size of an ext4 upper layer. The file is
@@ -110,7 +109,7 @@ func prepareRootfsUpper(instanceDir, kind string) (string, error) {
 type overlayBlockRootfs struct {
 	// disks go on the VMM's command line in this order, so the lower is
 	// serial disk0 and the upper disk1.
-	disks []types.BlockDevSpec
+	disks []hypervisors.BlockDevSpec
 	// lowerMarker and upperMarker are the contents of /urunc-rootfs-lower
 	// and /urunc-rootfs-upper in the instance's initrd.
 	lowerMarker string
@@ -141,7 +140,7 @@ func prepareOverlayBlockRootfs(ctx context.Context, imagesDir, imageRootfs, inst
 		return overlayBlockRootfs{}, err
 	}
 	return overlayBlockRootfs{
-		disks: []types.BlockDevSpec{
+		disks: []hypervisors.BlockDevSpec{
 			{Path: lower, ReadOnly: true},
 			{Path: upper},
 		},

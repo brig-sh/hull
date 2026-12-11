@@ -6,9 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/urunc-dev/urunc/pkg/unikontainers/hypervisors"
-	"github.com/urunc-dev/urunc/pkg/unikontainers/types"
-	"github.com/urunc-dev/urunc/pkg/unikontainers/unikernels"
+	"github.com/brig-sh/hull/internal/hypervisors"
+	"github.com/brig-sh/hull/internal/unikernels"
 )
 
 // A Unikraft guest is told its address through a netdev.* library parameter,
@@ -26,8 +25,7 @@ func TestUnikraftCommandLineCarriesTheAddressAndTheAppArguments(t *testing.T) {
 			"com.urunc.unikernel.cmdline": "-c /nginx/conf/nginx.conf",
 			"com.urunc.unikernel.version": "0.18.0",
 		},
-		nil, "hvi", "/instance/image-initrd", "initrd",
-		types.NetDevParams{IP: "10.87.0.10", Gateway: "10.87.0.1", Mask: "255.255.255.0"}, nil)
+		nil, "initrd", hypervisors.NetDevParams{IP: "10.87.0.10", Gateway: "10.87.0.1", Mask: "255.255.255.0"}, nil)
 	if err != nil {
 		t.Fatalf("building the command line: %v", err)
 	}
@@ -64,7 +62,7 @@ func TestUnikraftCommandLineOmitsAnEmptyAddress(t *testing.T) {
 	}
 	line, err := unikernelCommandLine("unikraft",
 		map[string]string{"com.urunc.unikernel.version": "0.18.0"},
-		nil, "hvi", "", "", types.NetDevParams{}, nil)
+		nil, "", hypervisors.NetDevParams{}, nil)
 	if err != nil {
 		t.Fatalf("building the command line: %v", err)
 	}
@@ -112,7 +110,7 @@ func TestUnikraftCommandLinePrefersPositionalArguments(t *testing.T) {
 			"com.urunc.unikernel.cmdline": "from-the-annotation",
 			"com.urunc.unikernel.version": "0.18.0",
 		},
-		nil, "hvi", "", "", types.NetDevParams{},
+		nil, "", hypervisors.NetDevParams{},
 		[]string{"from-the-command-line", "-c", "/etc/x.conf"})
 	if err != nil {
 		t.Fatalf("building the command line: %v", err)
@@ -182,7 +180,7 @@ func TestUnikraftCommandLineIgnoresADefaultedShell(t *testing.T) {
 			"com.urunc.unikernel.cmdline": "-c /nginx/conf/nginx.conf",
 			"com.urunc.unikernel.version": "0.18.0",
 		},
-		nil, "hvi", "/instance/image-initrd", "initrd", types.NetDevParams{},
+		nil, "initrd", hypervisors.NetDevParams{},
 		nil) // no user override: Process.Args's /bin/sh must not reach here
 	if err != nil {
 		t.Fatalf("building the command line: %v", err)
@@ -330,5 +328,33 @@ func TestUnikernelEnvRefusesWhitespaceForUnikraftOnly(t *testing.T) {
 		if err := unikernelEnvSupported(family, []string{"NGINX_ARGS=-c /etc/nginx.conf"}); err != nil {
 			t.Errorf("%s: whitespace refused although its renderer does not space-join: %v", family, err)
 		}
+	}
+}
+
+// Every family hull rendered through urunc still gets its own command line
+// from unikernelCommandLine, in urunc's spelling, rather than failing the run.
+func TestUnikernelCommandLineRendersEveryFamily(t *testing.T) {
+	net := hypervisors.NetDevParams{IP: "10.87.0.10", Gateway: "10.87.0.1", Mask: "255.255.255.0"}
+	annotations := map[string]string{"com.urunc.unikernel.cmdline": "/app -c /etc/app.conf"}
+	for _, tc := range []struct {
+		family string
+		rootfs string
+		want   string
+	}{
+		{"rumprun", "block", `{"cmdline":"/app -c /etc/app.conf","net":{"if":"ukvmif0","cloner":"True","type":"inet","method":"static","addr":"10.87.0.10","mask":"1","gw":"10.87.0.1"}}`},
+		{"mirage", "block", "--ipv4=10.87.0.10/24 --ipv4-gateway=10.87.0.1 /app -c /etc/app.conf"},
+		{"mewz", "", "ip=10.87.0.10/24 gateway=10.87.0.1"},
+		{"hermit", "initrd", "ip=10.87.0.10/24:10.87.0.1 -- /app -c /etc/app.conf"},
+		{"freebsd", "block", "vfs.root.mountfrom=ufs:/dev/vtbd0 init_path=/app"},
+	} {
+		t.Run(tc.family, func(t *testing.T) {
+			line, err := unikernelCommandLine(tc.family, annotations, nil, tc.rootfs, net, nil)
+			if err != nil {
+				t.Fatalf("building the command line: %v", err)
+			}
+			if line != tc.want {
+				t.Errorf("got  %q\nwant %q", line, tc.want)
+			}
+		})
 	}
 }
