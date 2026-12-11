@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	"github.com/opencontainers/runtime-spec/specs-go"
+	"github.com/urunc-dev/urunc/pkg/unikontainers/hypervisors"
 )
 
 var testRlimits = []specs.POSIXRlimit{{Type: "RLIMIT_NOFILE", Soft: 65536, Hard: 65536}}
@@ -37,6 +38,21 @@ func TestContainerBootUrunitConfig(t *testing.T) {
 		"RLIMIT:RLIMIT_NOFILE:65536:65536\x00UCE\x00UBS\x00UBE\x00"
 	if got := containerBootUrunitConfig(testRlimits); got != want {
 		t.Errorf("containerBootUrunitConfig = %q, want %q", got, want)
+	}
+}
+
+// TestCheckMaxOpenFiles tests the behavior of checkMaxOpenFiles with different
+// backends and values, ensuring that it only allows the option on the hvi backend.
+func TestCheckMaxOpenFiles(t *testing.T) {
+	if err := checkMaxOpenFiles(hypervisors.VzVmm, 0); err != nil {
+		t.Errorf("unset on vz: %v", err)
+	}
+	if err := checkMaxOpenFiles(hypervisors.HviVmm, 65536); err != nil {
+		t.Errorf("hvi: %v", err)
+	}
+	err := checkMaxOpenFiles(hypervisors.VzVmm, 65536)
+	if err == nil || !strings.Contains(err.Error(), "hvi backend only") {
+		t.Errorf("vz: %v, want a refusal", err)
 	}
 }
 

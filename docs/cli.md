@@ -61,7 +61,7 @@ The image reference is the first positional argument. Everything after it
 replaces the image's `Cmd`, the way `docker run` does. The image entrypoint is
 kept when that entrypoint is `urunit`.
 
-Twenty-six flags:
+Twenty-seven flags:
 
 | Flag | Default | What it does |
 |---|---|---|
@@ -71,6 +71,7 @@ Twenty-six flags:
 | `--mem <MB>` | 512 | memory in MB |
 | `--cpus <n>` | 1 | number of vCPUs |
 | `--ulimit <name=soft[:hard]>` | the guest kernel's (`nofile` 1024:4096) | a resource limit for the guest's application and every exec session, with docker's names and syntax. A single value sets both soft and hard. Examples: `nofile=65536`, `nofile=1024:65536`, `core=0:unlimited`. Use `-1` or `unlimited` for no limit, except when setting `nofile`, which goes up to a maximum of 1048576.  Works with ordinary container images and images whose init is urunit, and needs boot assets that support it: see [Combinations hull rejects](#combinations-hull-rejects). Repeatable. macOS only |
+| `--max-open-files <n>` | hvi's, 16384 | the most open files hvi can hold on the host for this guest, passed to `hvi boot`. Includes files a guest holds open in a shared directory, so raise it with a high `--ulimit nofile` on a workload that opens many shared files. At least 64. `hvi` only |
 | `--name <name>` | auto-generated | instance name |
 | `--hostname <name>` | the image's on macOS, the container ID's first 12 characters on Linux | the guest's host name: one DNS label, at most 63 bytes. On macOS it reaches the guest's urunit in `/urunc-hostname`, and the host name field of the kernel's `ip=` on the boots whose command line hull builds; on Linux it is the spec's host name, which urunc hands the guest. A unikernel guest does not take it |
 | `--shared-dir <spec>` | | share a host directory: `/host/path:/guest/path[:ro\|rw]`. Repeatable, one share per guest path, and none at `/` |
@@ -101,6 +102,7 @@ These fail before anything starts, rather than being documented and ignored:
 - `--gateway-sock` together with `--net none`
 - `--ulimit` with an unknown name, a soft limit above the hard one, the same name twice, or `nofile` above 1048576
 - `--ulimit` on a guest whose init is not urunit, and on a container boot whose boot assets predate resource limits
+- `--max-open-files` below 64, or on a backend other than `hvi`
 - `--net` other than `none` on the `hvi` backend without `--gateway-sock`,
   because hvi's built-in stack forwards no traffic. The error names the gateway
 - `--gui` or `--rosetta` on any backend but `vz`

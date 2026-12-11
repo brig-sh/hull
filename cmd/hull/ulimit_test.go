@@ -17,12 +17,14 @@
 package main
 
 import (
+	"context"
 	"math"
 	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/opencontainers/runtime-spec/specs-go"
+	"github.com/urfave/cli/v3"
 )
 
 // TestParseUlimits tests parsing the --ulimit flag into OCI resource limits.
@@ -95,5 +97,42 @@ func TestFormatRlimits(t *testing.T) {
 	})
 	if want := "core=0:unlimited nofile=65536:65536"; got != want {
 		t.Errorf("formatRlimits = %q, want %q", got, want)
+	}
+}
+
+// TestMaxOpenFilesOption tests the parsing and validation of the --max-open-files option.
+func TestMaxOpenFilesOption(t *testing.T) {
+	for _, tc := range []struct {
+		args    []string
+		want    uint64
+		wantErr string
+	}{
+		{nil, 0, ""},
+		{[]string{"--max-open-files", "65536"}, 65536, ""},
+		{[]string{"--max-open-files", "64"}, 64, ""},
+		{[]string{"--max-open-files", "63"}, 0, "at least 64"},
+		{[]string{"--max-open-files", "0"}, 0, "at least 64"},
+	} {
+		var got uint64
+		var err error
+		cmd := &cli.Command{
+			Name:  "run",
+			Flags: []cli.Flag{maxOpenFilesFlag()},
+			Action: func(_ context.Context, cmd *cli.Command) error {
+				got, err = maxOpenFilesOption(cmd)
+				return nil
+			},
+		}
+		if runErr := cmd.Run(context.Background(), append([]string{"run"}, tc.args...)); runErr != nil {
+			t.Fatalf("%v: %v", tc.args, runErr)
+		}
+		switch {
+		case tc.wantErr == "" && err != nil:
+			t.Errorf("maxOpenFilesOption(%v) = %v, want %d", tc.args, err, tc.want)
+		case tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)):
+			t.Errorf("maxOpenFilesOption(%v) = %d, %v, want an error with %q", tc.args, got, err, tc.wantErr)
+		case got != tc.want:
+			t.Errorf("maxOpenFilesOption(%v) = %d, want %d", tc.args, got, tc.want)
+		}
 	}
 }

@@ -74,6 +74,7 @@ func runCommand() *cli.Command {
 			memFlag(),
 			cpusFlag(),
 			ulimitFlag(),
+			maxOpenFilesFlag(),
 			nameFlag(),
 			hostnameFlag(),
 			sharedDirFlag(),
@@ -198,6 +199,10 @@ func runInstance(ctx context.Context, cmd *cli.Command) error {
 	if err != nil {
 		return err
 	}
+	maxOpenFiles, err := maxOpenFilesOption(cmd)
+	if err != nil {
+		return err
+	}
 	// rlimitsCarried records whether a urunit.conf holding the limits reaches
 	// the guest. --ulimit will be refused if none does, because only urunit
 	// applies limits.
@@ -227,6 +232,9 @@ func runInstance(ctx context.Context, cmd *cli.Command) error {
 	if hypervisorOverride != "" {
 		named := hypervisors.VmmType(normalizeVmmName(hypervisorOverride))
 		if err := checkHviNetworking(named, netMode, gatewaySock); err != nil {
+			return err
+		}
+		if err := checkMaxOpenFiles(named, maxOpenFiles); err != nil {
 			return err
 		}
 	}
@@ -538,6 +546,9 @@ func runInstance(ctx context.Context, cmd *cli.Command) error {
 	}
 
 	if err := checkHviNetworking(vmmType, netMode, gatewaySock); err != nil {
+		return err
+	}
+	if err := checkMaxOpenFiles(vmmType, maxOpenFiles); err != nil {
 		return err
 	}
 
@@ -1527,6 +1538,7 @@ exec %s "$@"
 		BlockDevs:     containerBlockDevs,
 		LogFile:       logFile,
 		AgentSockPath: s.InstanceAgentSocket(instanceName),
+		MaxOpenFiles:  maxOpenFiles,
 		GUI:           gui,
 		GUITitle:      guiTitle,
 		Command:       kernelCmdline,
@@ -2938,6 +2950,14 @@ func containerBootUrunitConfig(rlimits []specs.POSIXRlimit) string {
 		return ""
 	}
 	return unikernels.BuildUrunitConfig(nil, procConfig(0, 0, "/", rlimits), nil, "")
+}
+
+// checkMaxOpenFiles refuses --max-open-files on a backend other than hvi.
+func checkMaxOpenFiles(vmm hypervisors.VmmType, maxOpenFiles uint64) error {
+	if maxOpenFiles != 0 && vmm != hypervisors.HviVmm {
+		return fmt.Errorf("--max-open-files applies to the hvi backend only (got %q)", vmm)
+	}
+	return nil
 }
 
 // checkInitrdRlimits checks whether the initrd at the given path supports

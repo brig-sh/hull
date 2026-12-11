@@ -53,6 +53,9 @@ var ulimitNames = map[string]string{
 // only trace is a line on the console.
 const maxNofile = 1 << 20
 
+// minMaxOpenFiles is the least --max-open-files hvi takes.
+const minMaxOpenFiles = 64
+
 // rlimInfinity is RLIM_INFINITY, as the OCI runtime spec writes it.
 const rlimInfinity = math.MaxUint64
 
@@ -62,6 +65,14 @@ func ulimitFlag() cli.Flag {
 		Usage: "set a resource limit in the guest, as docker's --ulimit: NAME=SOFT[:HARD] " +
 			"(e.g. nofile=65536). Use -1 or 'unlimited' for no limit; nofile max 1048576 " +
 			"(repeatable)",
+	}
+}
+
+func maxOpenFilesFlag() cli.Flag {
+	return &cli.Uint64Flag{
+		Name: "max-open-files",
+		Usage: "the most open files hvi may hold on the host for this guest (default: hvi's, 16384). " +
+			"Includes every file the guest holds open on the host for this guest. hvi only",
 	}
 }
 
@@ -134,6 +145,18 @@ func ulimitNameList() []string {
 	}
 	sort.Strings(names)
 	return names
+}
+
+// maxOpenFilesOption returns --max-open-files, 0 when it is not set.
+func maxOpenFilesOption(cmd *cli.Command) (uint64, error) {
+	if !cmd.IsSet("max-open-files") {
+		return 0, nil
+	}
+	n := cmd.Uint64("max-open-files")
+	if n < minMaxOpenFiles {
+		return 0, fmt.Errorf("--max-open-files %d: hvi needs at least %d", n, minMaxOpenFiles)
+	}
+	return n, nil
 }
 
 // formatRlimits renders OCI resource limits as a string suitable for the
