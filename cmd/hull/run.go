@@ -38,6 +38,7 @@ import (
 	"github.com/brig-sh/hull/internal/bootassets"
 	"github.com/brig-sh/hull/pkg/ociclient"
 	"github.com/brig-sh/hull/pkg/store"
+	"github.com/opencontainers/runtime-spec/specs-go"
 	"github.com/urfave/cli/v3"
 	"github.com/urunc-dev/urunc/pkg/qmp"
 	"github.com/urunc-dev/urunc/pkg/unikontainers"
@@ -72,6 +73,8 @@ func runCommand() *cli.Command {
 			pullFlag(),
 			memFlag(),
 			cpusFlag(),
+			ulimitFlag(),
+			maxOpenFilesFlag(),
 			nameFlag(),
 			hostnameFlag(),
 			sharedDirFlag(),
@@ -192,6 +195,18 @@ func runInstance(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 	envOverrides = append(envOverrides, fdEnv...)
+	rlimits, err := parseUlimits(cmd.StringSlice("ulimit"))
+	if err != nil {
+		return err
+	}
+	maxOpenFiles, err := maxOpenFilesOption(cmd)
+	if err != nil {
+		return err
+	}
+	// rlimitsCarried records whether a urunit.conf holding the limits reaches
+	// the guest. --ulimit will be refused if none does, because only urunit
+	// applies limits.
+	rlimitsCarried := false
 	addHosts := cmd.StringSlice("add-host")
 	gatewaySock := cmd.String("gateway-sock")
 	gatewayIP := cmd.String("gateway-cidr")
@@ -217,6 +232,9 @@ func runInstance(ctx context.Context, cmd *cli.Command) error {
 	if hypervisorOverride != "" {
 		named := hypervisors.VmmType(normalizeVmmName(hypervisorOverride))
 		if err := checkHviNetworking(named, netMode, gatewaySock); err != nil {
+			return err
+		}
+		if err := checkMaxOpenFiles(named, maxOpenFiles); err != nil {
 			return err
 		}
 	}
@@ -530,6 +548,9 @@ func runInstance(ctx context.Context, cmd *cli.Command) error {
 	if err := checkHviNetworking(vmmType, netMode, gatewaySock); err != nil {
 		return err
 	}
+	if err := checkMaxOpenFiles(vmmType, maxOpenFiles); err != nil {
+		return err
+	}
 
 	// An image that carries no kernel of its own can still boot, on a backend
 	// that supports it, if we bring one. Do that here rather than making every
@@ -799,6 +820,9 @@ func runInstance(ctx context.Context, cmd *cli.Command) error {
 		if vErr := verifyStagedBootAsset(cmd.String("store-dir"), absInitrd, initrdPath); vErr != nil {
 			return vErr
 		}
+		if err := checkInitrdRlimits(absInitrd, rlimits); err != nil {
+			return err
+		}
 	} else if initrd, ok := ociSpec.Annotations["com.urunc.unikernel.initrd"]; ok && initrd != "" {
 		// This one ends up as VZLinuxBootLoader.initialRamdiskURL, i.e. the
 		// whole file is copied into guest RAM, so an unvalidated join here
@@ -912,10 +936,11 @@ func runInstance(ctx context.Context, cmd *cli.Command) error {
 			}
 			var injects []blockInject
 			if strings.Contains(initBin, "urunit") {
-				urunitConf := unikernels.BuildUrunitConfig(ociSpec.Process.Env, procConfig(ociSpec.Process.User.UID, ociSpec.Process.User.GID, ociSpec.Process.Cwd), nil, "")
+				urunitConf := unikernels.BuildUrunitConfig(ociSpec.Process.Env, procConfig(ociSpec.Process.User.UID, ociSpec.Process.User.GID, ociSpec.Process.Cwd, rlimits), nil, "")
 				injects = append(injects, blockInject{
 					guestPath: "/urunit.conf", content: []byte(urunitConf), mode: 0o600,
 				})
+				rlimitsCarried = true
 
 				// Simple init wrapper: mount devpts, resolv.conf, then exec urunit.
 				// No overlay needed — ext4 block device supports all POSIX operations natively.
@@ -1114,6 +1139,12 @@ exec %s "$@"
 				return fmt.Errorf("enable Rosetta in boot initrd: %w", err)
 			}
 		}
+		if conf := containerBootUrunitConfig(rlimits); conf != "" {
+			if err := initrd.AddFileToInitrd(initrdPath, conf, "/urunit.conf"); err != nil {
+				return fmt.Errorf("add resource limits to boot initrd: %w", err)
+			}
+			rlimitsCarried = true
+		}
 	}
 
 	// Console device depends on VMM backend
@@ -1179,7 +1210,7 @@ exec %s "$@"
 		// If init is urunit, generate urunit.conf and create an init wrapper
 		// that mounts /dev/pts (for pty support) before execing urunit.
 		if strings.Contains(initBin, "urunit") {
-			urunitConf := unikernels.BuildUrunitConfig(ociSpec.Process.Env, procConfig(ociSpec.Process.User.UID, ociSpec.Process.User.GID, ociSpec.Process.Cwd), nil, "")
+			urunitConf := unikernels.BuildUrunitConfig(ociSpec.Process.Env, procConfig(ociSpec.Process.User.UID, ociSpec.Process.User.GID, ociSpec.Process.Cwd, rlimits), nil, "")
 			// Through the rootfs, not joined onto it: an image is free to ship
 			// "urunit.conf" as a symlink to a host file, and this content is
 			// substantially the image's own (BuildUrunitConfig embeds the
@@ -1194,6 +1225,7 @@ exec %s "$@"
 			} else {
 				log.Debugf("Wrote urunit.conf to %s", filepath.Join(rootfsDir, "urunit.conf"))
 				kernelCmdline += " URUNIT_CONFIG=/urunit.conf"
+				rlimitsCarried = true
 			}
 
 			// Create init wrapper that:
@@ -1310,7 +1342,7 @@ exec %s "$@"
 		}
 
 		if strings.Contains(initBin, "urunit") {
-			urunitConf := unikernels.BuildUrunitConfig(ociSpec.Process.Env, procConfig(ociSpec.Process.User.UID, ociSpec.Process.User.GID, ociSpec.Process.Cwd), nil, "")
+			urunitConf := unikernels.BuildUrunitConfig(ociSpec.Process.Env, procConfig(ociSpec.Process.User.UID, ociSpec.Process.User.GID, ociSpec.Process.Cwd, rlimits), nil, "")
 			// Contained exactly as on the Vz path above -- the 9pfs rootfs is
 			// the same unpacked image, planted symlinks and all.
 			if err := writeIntoRootfs(rootfsDir, "urunit.conf", []byte(urunitConf), 0600); err != nil {
@@ -1321,6 +1353,7 @@ exec %s "$@"
 			} else {
 				log.Debugf("Wrote urunit.conf to %s", filepath.Join(rootfsDir, "urunit.conf"))
 				kernelCmdline += " URUNIT_CONFIG=/urunit.conf"
+				rlimitsCarried = true
 			}
 
 			// Init wrapper for QEMU: mount devpts, populate resolv.conf, then exec urunit.
@@ -1489,6 +1522,12 @@ exec %s "$@"
 		unikernelPath = filepath.Join(bundleRootfs, "unikernel")
 	}
 
+	if len(rlimits) > 0 && !rlimitsCarried {
+		return fmt.Errorf("--ulimit %s: this guest is not booted with a urunit configuration, "+
+			"so --ulimit cannot be applied",
+			formatRlimits(rlimits))
+	}
+
 	execArgs := types.ExecArgs{
 		ContainerID:   instanceName,
 		UnikernelPath: unikernelPath,
@@ -1499,6 +1538,7 @@ exec %s "$@"
 		BlockDevs:     containerBlockDevs,
 		LogFile:       logFile,
 		AgentSockPath: s.InstanceAgentSocket(instanceName),
+		MaxOpenFiles:  maxOpenFiles,
 		GUI:           gui,
 		GUITitle:      guiTitle,
 		Command:       kernelCmdline,
@@ -2896,11 +2936,55 @@ func dirSizeBytes(path string) (int64, error) {
 // config, defaulting the working directory to "/". The urunit config blob
 // itself is rendered by the shared unikernels.BuildUrunitConfig so the darwin
 // product and the Linux engine emit an identical format.
-func procConfig(uid, gid uint32, cwd string) types.ProcessConfig {
+func procConfig(uid, gid uint32, cwd string, rlimits []specs.POSIXRlimit) types.ProcessConfig {
 	if cwd == "" {
 		cwd = "/"
 	}
-	return types.ProcessConfig{UID: uid, GID: gid, WorkDir: cwd}
+	return types.ProcessConfig{UID: uid, GID: gid, WorkDir: cwd, Rlimits: rlimits}
+}
+
+// containerBootUrunitConfig generates the /urunit.conf content for a container
+// boot, including resource limits if any.
+func containerBootUrunitConfig(rlimits []specs.POSIXRlimit) string {
+	if len(rlimits) == 0 {
+		return ""
+	}
+	return unikernels.BuildUrunitConfig(nil, procConfig(0, 0, "/", rlimits), nil, "")
+}
+
+// checkMaxOpenFiles refuses --max-open-files on a backend other than hvi.
+func checkMaxOpenFiles(vmm hypervisors.VmmType, maxOpenFiles uint64) error {
+	if maxOpenFiles != 0 && vmm != hypervisors.HviVmm {
+		return fmt.Errorf("--max-open-files applies to the hvi backend only (got %q)", vmm)
+	}
+	return nil
+}
+
+// checkInitrdRlimits checks whether the initrd at the given path supports
+// resource limits, based on the bundle.json beside it. It returns an error if
+// the initrd does not support the requested limits, and a warning if the
+// bundle.json is missing.
+func checkInitrdRlimits(initrd string, rlimits []specs.POSIXRlimit) error {
+	if len(rlimits) == 0 {
+		return nil
+	}
+	dir := filepath.Dir(initrd)
+	ok, version, err := bootassets.HasCapability(dir, bootassets.CapabilityRlimits)
+	switch {
+	case errors.Is(err, bootassets.ErrNoBundleInfo):
+		log.Warnf("The boot initrd %s has no %s beside it, so hull cannot tell whether its urunit "+
+			"sets resource limits; --ulimit %s may have no effect in the guest",
+			initrd, bootassets.BundleInfoName, formatRlimits(rlimits))
+		return nil
+	case err != nil:
+		return err
+	case !ok:
+		return fmt.Errorf("--ulimit: the boot assets in %s (boot-assets %s) predate resource limits, "+
+			"and their urunit would ignore them. Run `hull assets pull --force` for boot-assets "+
+			"whose %s lists %q, or drop --ulimit", dir, version, bootassets.BundleInfoName,
+			bootassets.CapabilityRlimits)
+	}
+	return nil
 }
 
 // kernelIPArg returns the kernel's ip= for net, with a leading space, or ""
