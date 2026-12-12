@@ -205,9 +205,9 @@ jobs:
     name: urunc keys module (linux)
     # internal/urunckeys is a module of its own, which `go test ./...` and the
     # lint, run from the root module, never reach. It requires the urunc the
-    # brig-standalone-linux bundle ships, rather than the one the root go.mod
-    # requires for the macOS backends, and checks the annotation keys hull
-    # writes on Linux against it.
+    # brig-standalone-linux bundle ships and checks the annotation keys hull
+    # writes on Linux against it. urunc builds on Linux only, so this job is
+    # where the test runs; `make test` on a Mac only vets the module.
     runs-on: ubuntu-latest
     defaults:
       run:
