@@ -155,3 +155,52 @@ func TestNewQemuDarwinHasNoDefaultQMPSocket(t *testing.T) {
 		t.Errorf("a QMP socket without SetQMPSocket: %q", out)
 	}
 }
+
+// A qemu binary planted in a directory any local user can write to would run
+// with the operator's privileges. /tmp was once a candidate.
+func TestQemuCandidatesAreNotInWorldWritableDirs(t *testing.T) {
+	for _, c := range qemuCandidates {
+		dir := filepath.Dir(c)
+		for _, bad := range []string{"/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp"} {
+			if dir == bad || strings.HasPrefix(dir, bad+"/") {
+				t.Errorf("qemu candidate %s is under %s", c, bad)
+			}
+		}
+	}
+}
+
+// darwinQemuPath takes a candidate that is a file before PATH, and PATH when
+// no candidate is one.
+func TestDarwinQemuPathOrder(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "qemu-system-aarch64")
+	if err := os.WriteFile(file, nil, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	oldCandidates, oldLookPath := qemuCandidates, lookPath
+	t.Cleanup(func() { qemuCandidates, lookPath = oldCandidates, oldLookPath })
+	lookPath = func(string) (string, error) { return "/from/path/qemu-system-aarch64", nil }
+
+	qemuCandidates = []string{filepath.Join(dir, "missing"), dir, file}
+	if got, err := darwinQemuPath(); err != nil || got != file {
+		t.Errorf("with a candidate file: got %q, %v; want %q", got, err, file)
+	}
+	qemuCandidates = []string{filepath.Join(dir, "missing"), dir}
+	if got, err := darwinQemuPath(); err != nil || got != "/from/path/qemu-system-aarch64" {
+		t.Errorf("without one: got %q, %v; want the PATH result", got, err)
+	}
+
+	// A file in a directory any user can write to is not taken.
+	open := t.TempDir()
+	if err := os.Chmod(open, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	planted := filepath.Join(open, "qemu-system-aarch64")
+	if err := os.WriteFile(planted, nil, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	qemuCandidates = []string{planted, file}
+	if got, err := darwinQemuPath(); err != nil || got != file {
+		t.Errorf("with a world-writable candidate first: got %q, %v; want %q", got, err, file)
+	}
+}

@@ -231,8 +231,8 @@ not installed by hull:
 brew install qemu     # 7.2 or later
 ```
 
-`--qemu-path` names a specific binary. Without it, hull auto-detects one and
-prefers a signed copy.
+`--qemu-path` names a specific binary. Without it, hull takes
+`/usr/local/bin/qemu-system-aarch64`, then the first one on `PATH`.
 
 hull runs QEMU as an ordinary child process. It prints the whole command line
 to stderr as `Starting VMM: ...`, which is the quickest way to see what it
