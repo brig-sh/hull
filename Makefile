@@ -166,7 +166,13 @@ codesign_verify:
 test: test-harness test-cask
 	$(GO) test -count=1 ./...
 	cd pkg/telemetry && $(GO) test -count=1 ./...
-	cd internal/urunckeys && GOWORK=off $(GO) test -count=1 ./...
+# urunc builds on Linux only, so a Mac vets the keys module for Linux and
+# leaves running it to the urunc-keys CI job.
+	cd internal/urunckeys && if [ "$$(uname -s)" = Linux ]; then \
+		GOWORK=off $(GO) test -count=1 ./...; \
+	else \
+		GOWORK=off GOOS=linux $(GO) vet ./...; \
+	fi
 
 # The harness self-test proves the VM-boot harnesses can still fail. It needs
 # no VM and takes seconds, so it runs with the unit suite rather than sitting
