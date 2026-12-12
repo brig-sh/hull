@@ -88,7 +88,7 @@ func runCommand() *cli.Command {
 			&cli.StringFlag{
 				Name:  "qemu-path",
 				Value: "",
-				Usage: "path to qemu-system-aarch64 binary (default: auto-detect, prefers signed copy)",
+				Usage: "path to qemu-system-aarch64 binary (default: /usr/local/bin, then PATH)",
 			},
 			&cli.StringFlag{
 				Name:  "rootfs-type",

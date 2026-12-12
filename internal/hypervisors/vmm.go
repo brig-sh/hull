@@ -84,19 +84,30 @@ func IsHVFAvailable() bool {
 	return runtime.GOOS == "darwin" && runtime.GOARCH == "arm64"
 }
 
-// darwinQemuPath resolves the qemu-system-aarch64 binary: re-signed copies in
-// /tmp or /usr/local/bin (once needed for the hypervisor entitlement) first,
+// qemuCandidates are the paths darwinQemuPath tries before PATH: a re-signed
+// copy in /usr/local/bin, once needed for the hypervisor entitlement. None may
+// sit in a directory any local user can write to, such as /tmp.
+var qemuCandidates = []string{
+	"/usr/local/bin/qemu-system-aarch64",
+}
+
+// lookPath is exec.LookPath, replaced in tests.
+var lookPath = exec.LookPath
+
+// darwinQemuPath resolves the qemu-system-aarch64 binary: the first of
+// qemuCandidates that is a file in a directory other users cannot write to,
 // then PATH.
 func darwinQemuPath() (string, error) {
-	for _, candidate := range []string{
-		"/tmp/qemu-system-aarch64",
-		"/usr/local/bin/qemu-system-aarch64",
-	} {
+	for _, candidate := range qemuCandidates {
+		dir, err := os.Stat(filepath.Dir(candidate))
+		if err != nil || dir.Mode().Perm()&0o002 != 0 {
+			continue
+		}
 		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
 			return candidate, nil
 		}
 	}
-	p, err := exec.LookPath("qemu-system-aarch64")
+	p, err := lookPath("qemu-system-aarch64")
 	if err != nil {
 		return "", errors.New("qemu-system-aarch64 not found in PATH; install with: brew install qemu")
 	}
