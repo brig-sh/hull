@@ -6,10 +6,10 @@ github.com/Microsoft/go-winio v0.6.4 h1:kJF2pamtYCWXf0xAT8sAkwKC0pMl2HYBrRPHAqyU
 github.com/Microsoft/go-winio v0.6.4/go.mod h1:1xl5JXG4ze/m74GH6Dc4Mwxfc3VL5siRVQjIAlHH07U=
 github.com/Microsoft/hcsshim v0.15.0 h1:AWiHGf0+9f7cDcfhuU3zXORCAPmIOWzTYfHhcrMcx3U=
 github.com/Microsoft/hcsshim v0.15.0/go.mod h1:eStXUkML1Fmkgmwr6XHbYkBC1j7p2FA8ZtA9dyRMbts=
-github.com/NOFireAI/urunc_fork v0.8.2-0.20261212122112-8597bb477c13 h1:zJVQJWc1gSiZFL0xCY9Qm9K9ShwrnA9swFeg72hfVpM=
-github.com/NOFireAI/urunc_fork v0.8.2-0.20261212122112-8597bb477c13/go.mod h1:k7xypcmePxGTTDT+kwGaUkXSOgnUd+vF+lY+00VF0f0=
-github.com/NOFireAI/urunit/go v0.0.0-20261211201205-4245bf92977d h1:oCmpRoth5KmK8wgAkFZSN5kWjGBjcI60bCprMd00of0=
-github.com/NOFireAI/urunit/go v0.0.0-20261211201205-4245bf92977d/go.mod h1:1W4fpE0ByQp6o0WkoQ8JmHxfC1UQZrTCXoCzAUrqt9U=
+github.com/NOFireAI/urunc_fork v0.8.2-0.20261213000500-c8f33802c36b h1:iuIaqdknxoMZxpUA1QKBG2yP5qNkTtbcJS2530jQ6ic=
+github.com/NOFireAI/urunc_fork v0.8.2-0.20261213000500-c8f33802c36b/go.mod h1:CpwJwhHL5EtopKNpHH0lAk1LVTKP/1QZLsCo1+HG8Uk=
+github.com/NOFireAI/urunit/go v0.0.0-20261213000336-92c171c0703d h1:sdB08ej/MWgck+3E0lvejTYM6a990YrFQBFihbx87Qk=
+github.com/NOFireAI/urunit/go v0.0.0-20261213000336-92c171c0703d/go.mod h1:1W4fpE0ByQp6o0WkoQ8JmHxfC1UQZrTCXoCzAUrqt9U=
 github.com/aperturerobotics/protobuf-go-lite v0.19.0 h1:7Veh1XY7pkswacItBnTR+skvPyNIFdOPg0tb3X0Yd/E=
 github.com/aperturerobotics/protobuf-go-lite v0.19.0/go.mod h1:3Ay/E7iaw2KWLirK3+dDdNJZHK0hu8Y1/kKeYeUa+8s=
 github.com/cavaliergopher/cpio v1.0.1 h1:KQFSeKmZhv0cr+kawA3a0xTQCU4QxXF1vhU7P7av2KM=
