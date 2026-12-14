@@ -64,6 +64,7 @@ type ExecArgs struct {
 	RootfsPath    string            // A directory or file rootfs for the guest
 	BlockDevPath  string            // A raw image attached as virtio-blk
 	AgentSockPath string            // The host unix socket the VMM bridges to the guest agent
+	MaxOpenFiles  uint64            // The most files hvi may hold open on the host; 0 keeps hvi's default
 	SharedDirs    []SharedDirParams // Extra host directories exported to the guest
 	// BlockDevs are the disks to attach, in the order they go on the VMM's
 	// command line. The guest finds each one by its serial, disk<N>, where N

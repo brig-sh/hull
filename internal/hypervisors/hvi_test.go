@@ -172,6 +172,24 @@ func TestHviDarwinGatewayNetwork(t *testing.T) {
 	}
 }
 
+func TestHviDarwinMaxOpenFiles(t *testing.T) {
+	hvi := NewHviDarwin("/opt/hvi")
+	argv, err := hvi.BuildExecCmd(ExecArgs{KernelPath: "/host/Image", MaxOpenFiles: 65536})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(argv, " "); !strings.Contains(got, "--max-open-files 65536") {
+		t.Fatalf("--max-open-files missing from %s", got)
+	}
+	argv, err = hvi.BuildExecCmd(ExecArgs{KernelPath: "/host/Image"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(argv, " "); strings.Contains(got, "--max-open-files") {
+		t.Fatalf("--max-open-files without a value set: %s", got)
+	}
+}
+
 // The gateway keys its DHCP leases by MAC, so each guest's MAC goes to hvi,
 // with the gateway and with the built-in network alike.
 func TestHviDarwinNetMAC(t *testing.T) {

@@ -71,6 +71,7 @@ func runCommand() *cli.Command {
 			pullFlag(),
 			memFlag(),
 			cpusFlag(),
+			maxOpenFilesFlag(),
 			nameFlag(),
 			hostnameFlag(),
 			sharedDirFlag(),
@@ -182,6 +183,10 @@ func runInstance(ctx context.Context, cmd *cli.Command) error {
 	if err != nil {
 		return err
 	}
+	maxOpenFiles, err := maxOpenFilesOption(cmd)
+	if err != nil {
+		return err
+	}
 	envOverrides, err := resolveEnvEntries(cmd.StringSlice("env"), os.LookupEnv)
 	if err != nil {
 		return err
@@ -216,6 +221,9 @@ func runInstance(ctx context.Context, cmd *cli.Command) error {
 	if hypervisorOverride != "" {
 		named := hypervisors.VmmType(normalizeVmmName(hypervisorOverride))
 		if err := checkHviNetworking(named, netMode, gatewaySock); err != nil {
+			return err
+		}
+		if err := checkMaxOpenFiles(named, maxOpenFiles); err != nil {
 			return err
 		}
 	}
@@ -519,6 +527,9 @@ func runInstance(ctx context.Context, cmd *cli.Command) error {
 	}
 
 	if err := checkHviNetworking(vmmType, netMode, gatewaySock); err != nil {
+		return err
+	}
+	if err := checkMaxOpenFiles(vmmType, maxOpenFiles); err != nil {
 		return err
 	}
 
@@ -1485,6 +1496,7 @@ exec %s "$@"
 		BlockDevPath:  blockDevPath,
 		BlockDevs:     containerBlockDevs,
 		AgentSockPath: s.InstanceAgentSocket(instanceName),
+		MaxOpenFiles:  maxOpenFiles,
 		GUI:           gui,
 		GUITitle:      guiTitle,
 		Command:       kernelCmdline,

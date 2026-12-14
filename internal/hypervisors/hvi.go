@@ -129,6 +129,9 @@ func (h *HviDarwin) BuildExecCmd(args ExecArgs) ([]string, error) {
 	if args.AgentSockPath != "" {
 		cmd = append(cmd, "--agent-sock", args.AgentSockPath)
 	}
+	if args.MaxOpenFiles != 0 {
+		cmd = append(cmd, "--max-open-files", strconv.FormatUint(args.MaxOpenFiles, 10))
+	}
 	if args.ContainerID != "" {
 		cmd = append(cmd, "--sandbox-id", args.ContainerID)
 	}
