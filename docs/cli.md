@@ -61,7 +61,7 @@ The image reference is the first positional argument. Everything after it
 replaces the image's `Cmd`, the way `docker run` does. The image entrypoint is
 kept when that entrypoint is `urunit`.
 
-Twenty-five flags:
+Twenty-six flags:
 
 | Flag | Default | What it does |
 |---|---|---|
@@ -70,6 +70,7 @@ Twenty-five flags:
 | `--pull <policy>` | `missing` | `missing`, `always` or `never`. A cached tag is not re-resolved, so use `always` to pick up a republished tag |
 | `--mem <MB>` | 512 | memory in MB |
 | `--cpus <n>` | 1 | number of vCPUs |
+| `--max-open-files <n>` | hvi's, 16384 | the most files hvi may hold open on the host for this guest, passed to `hvi boot`. It includes the files the guest holds open in shared directories, so raise it for a workload that opens many shared files. hvi refuses a value below what the VM needs: its own reserve, plus 64 when the VM shares a directory. `hvi` only |
 | `--name <name>` | auto-generated | instance name |
 | `--hostname <name>` | the image's on macOS, the container ID's first 12 characters on Linux | the guest's host name: one DNS label, at most 63 bytes. On macOS it reaches the guest's urunit in `/urunc-hostname`, and the host name field of the kernel's `ip=` on the boots whose command line hull builds; on Linux it is the spec's host name, which urunc hands the guest. A unikernel guest does not take it |
 | `--shared-dir <spec>` | | share a host directory: `/host/path:/guest/path[:ro\|rw]`. Repeatable, one share per guest path, and none at `/` |
@@ -101,6 +102,7 @@ These fail before anything starts, rather than being documented and ignored:
 - `--net` other than `none` on the `hvi` backend without `--gateway-sock`,
   because hvi's built-in stack forwards no traffic. The error names the gateway
 - `--gui` or `--rosetta` on any backend but `vz`
+- `--max-open-files` of 0, or on any backend but `hvi`
 - `--gui-title` without `--gui`
 - `--rosetta` without the virtiofs rootfs mode, a `urunit` init, and a static
   arm64 `busybox` at `/.rosetta/busybox` in the image
