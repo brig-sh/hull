@@ -61,7 +61,7 @@ The image reference is the first positional argument. Everything after it
 replaces the image's `Cmd`, the way `docker run` does. The image entrypoint is
 kept when that entrypoint is `urunit`.
 
-Twenty-six flags:
+Twenty-seven flags:
 
 | Flag | Default | What it does |
 |---|---|---|
@@ -70,6 +70,7 @@ Twenty-six flags:
 | `--pull <policy>` | `missing` | `missing`, `always` or `never`. A cached tag is not re-resolved, so use `always` to pick up a republished tag |
 | `--mem <MB>` | 512 | memory in MB |
 | `--cpus <n>` | 1 | number of vCPUs |
+| `--ulimit <name=soft[:hard]>` | the guest kernel's (`nofile` 1024:4096) | a resource limit for the guest's application and every exec session, with docker's names and syntax. A single value sets both soft and hard. Examples: `nofile=65536`, `nofile=1024:65536`, `core=0:unlimited`. Use `-1` or `unlimited` for no limit, except for `nofile`, which goes up to 1048576. urunit applies the limits. On a container boot that is the urunit of the boot assets, which must support it: see [Combinations hull rejects](#combinations-hull-rejects). On an image whose init is urunit it is the image's own urunit, and an older one ignores the limits, so hull warns. Repeatable. macOS only |
 | `--max-open-files <n>` | hvi's, 16384 | the most files hvi may hold open on the host for this guest, passed to `hvi boot`. It includes the files the guest holds open in shared directories, so raise it for a workload that opens many shared files. hvi refuses a value below what the VM needs: its own reserve, plus 64 when the VM shares a directory. `hvi` only |
 | `--name <name>` | auto-generated | instance name |
 | `--hostname <name>` | the image's on macOS, the container ID's first 12 characters on Linux | the guest's host name: one DNS label, at most 63 bytes. On macOS it reaches the guest's urunit in `/urunc-hostname`, and the host name field of the kernel's `ip=` on the boots whose command line hull builds; on Linux it is the spec's host name, which urunc hands the guest. A unikernel guest does not take it |
@@ -103,6 +104,8 @@ These fail before anything starts, rather than being documented and ignored:
   because hvi's built-in stack forwards no traffic. The error names the gateway
 - `--gui` or `--rosetta` on any backend but `vz`
 - `--max-open-files` of 0, or on any backend but `hvi`
+- `--ulimit` with an unknown name, a soft limit above the hard one, the same name twice, or `nofile` above 1048576
+- `--ulimit` on a guest whose init is not urunit, and on a container boot whose boot assets predate resource limits
 - `--gui-title` without `--gui`
 - `--rosetta` without the virtiofs rootfs mode, a `urunit` init, and a static
   arm64 `busybox` at `/.rosetta/busybox` in the image
