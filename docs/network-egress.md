@@ -170,6 +170,39 @@ Unknown flags are refused as they always have been, so an older gateway handed
 these flags fails rather than running wide open while its operator believes it
 is filtering.
 
+## Swapping the policy until a deadline
+
+With `--api`, a gateway started with `--egress-default` takes another policy
+for a while and then goes back to the one it started with:
+
+```bash
+curl --unix-socket /tmp/gw.api -X PUT http://gw/egress \
+  -d '{"default":"deny","allow":["host=pypi.org","host=*.pythonhosted.org"],"until":"2026-12-16T13:00:00Z"}'
+curl --unix-socket /tmp/gw.api -X DELETE http://gw/egress
+```
+
+`allow` and `deny` are spelled as `--egress-allow` and `--egress-deny` are,
+and either may be left out. `until` is an RFC 3339 time. The new policy
+replaces the old one whole; diverts stay as the gateway started with them. A
+second `PUT` replaces the first, deadline and all, and `DELETE` goes back now.
+
+The gateway keeps the deadline and the policy it started with itself, and goes
+back on its own, with no other process and no network. If the gateway dies,
+the guests lose their network as they always have, so a swap never outlives
+it.
+
+At each change, every connection the gateway is carrying is judged again under
+the policy now in force and closed if that policy does not allow it. A
+connection opened under a relaxation does not outlive it. Addresses pinned
+from an answer, or resolved for a host rule, carry over only when the policy
+now in force would have pinned or resolved them itself.
+
+A refusal is a 4xx with a one-line reason: 409 from a gateway started without
+`--egress-default`, which has nothing to go back to, and 400 for a body that
+does not parse, a field it does not know, a default other than `allow` or
+`deny`, a rule the gateway would refuse at start, or an `until` that is not in
+the future. A gateway without this answers 404.
+
 ## What this does not cover
 
 **Guest to guest.** Guests behind one gateway share a switch, and traffic

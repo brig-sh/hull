@@ -116,7 +116,10 @@ func (l *rejectLog) first(key string, now time.Time) bool {
 // diverted port goes to its socket, and every other port is reset. brig
 // answers brig.internal with this address and diverts its port 443, so
 // nothing else answers on it.
-func tcpForwarder(s *stack.Stack, policy *Policy, divs *diverts, gateway tcpip.Address, dial dialFunc, rejects *rejectLog) *tcp.Forwarder {
+//
+// An admitted connection is recorded with the egress state, so a swap of the
+// policy closes it if the policy swapped in does not allow it.
+func tcpForwarder(s *stack.Stack, egress *egressState, divs *diverts, gateway tcpip.Address, dial dialFunc, rejects *rejectLog) *tcp.Forwarder {
 	linkLocal := linkLocal()
 	return tcp.NewForwarder(s, 0, 10, func(r *tcp.ForwarderRequest) {
 		dst, port := r.ID().LocalAddress, r.ID().LocalPort
@@ -137,7 +140,7 @@ func tcpForwarder(s *stack.Stack, policy *Policy, divs *diverts, gateway tcpip.A
 			r.Complete(true)
 			return
 		}
-		if !policy.AllowsConnection(toNetip(guest), toNetip(dst)) {
+		if !egress.inForce().AllowsConnection(toNetip(guest), toNetip(dst)) {
 			rejects.report("tcp", toNetip(guest), toNetip(dst), port)
 			r.Complete(true)
 			return
@@ -163,10 +166,25 @@ func tcpForwarder(s *stack.Stack, policy *Policy, divs *diverts, gateway tcpip.A
 			return
 		}
 
+		inbound := gonet.NewTCPConn(&wq, ep)
+		// The policy may have been swapped since the check above. Admitting
+		// checks again under the swap's lock.
+		release, ok := egress.admit(toNetip(guest), toNetip(dst), func() {
+			_ = inbound.Close()
+			_ = outbound.Close()
+		})
+		if !ok {
+			rejects.report("tcp", toNetip(guest), toNetip(dst), port)
+			_ = inbound.Close()
+			_ = outbound.Close()
+			return
+		}
+		defer release()
+
 		remote := tcpproxy.DialProxy{
 			DialContext: func(_ context.Context, _, _ string) (net.Conn, error) { return outbound, nil },
 		}
-		remote.HandleConn(gonet.NewTCPConn(&wq, ep))
+		remote.HandleConn(inbound)
 	})
 }
 
@@ -180,7 +198,7 @@ func tcpForwarder(s *stack.Stack, policy *Policy, divs *diverts, gateway tcpip.A
 // UDP to the gateway's own address is dropped, for the reason tcpForwarder
 // resets TCP to it. Its DNS port is an endpoint on the stack, which this
 // never sees.
-func udpForwarder(s *stack.Stack, policy *Policy, divs *diverts, gateway tcpip.Address, dial dialFunc, rejects *rejectLog) *udp.Forwarder {
+func udpForwarder(s *stack.Stack, egress *egressState, divs *diverts, gateway tcpip.Address, dial dialFunc, rejects *rejectLog) *udp.Forwarder {
 	linkLocal := linkLocal()
 	return udp.NewForwarder(s, func(r *udp.ForwarderRequest) {
 		dst, port := r.ID().LocalAddress, r.ID().LocalPort
@@ -192,7 +210,7 @@ func udpForwarder(s *stack.Stack, policy *Policy, divs *diverts, gateway tcpip.A
 		if divs.match(toNetip(dst), port) != nil || dst == gateway {
 			return
 		}
-		if !policy.AllowsConnection(toNetip(guest), toNetip(dst)) {
+		if !egress.inForce().AllowsConnection(toNetip(guest), toNetip(dst)) {
 			rejects.report("udp", toNetip(guest), toNetip(dst), port)
 			return
 		}
@@ -211,7 +229,14 @@ func udpForwarder(s *stack.Stack, policy *Policy, divs *diverts, gateway tcpip.A
 		p, _ := forwarder.NewUDPProxy(&autoStoppingListener{underlying: gonet.NewUDPConn(&wq, ep)}, func() (net.Conn, error) {
 			return dial("udp", net.JoinHostPort(dst.String(), strconv.Itoa(int(port))))
 		})
+		release, ok := egress.admit(toNetip(guest), toNetip(dst), func() { _ = p.Close() })
+		if !ok {
+			rejects.report("udp", toNetip(guest), toNetip(dst), port)
+			ep.Close()
+			return
+		}
 		go func() {
+			defer release()
 			p.Run()
 			// Datagrams sent to this flow are dropped from here until a new
 			// forwarder request arrives.

@@ -227,9 +227,11 @@ Keep it that way, and do not hand it to a guest. The control and QEMU sockets
 are not narrowed: a member connects to those, and what may reach them is a
 separate question from who may publish a port.
 
-This is the one thing about a running gateway that can change. The subnet and
-the egress rules are read once at startup, so changing either means restarting
-the gateway, which drops every member of its network.
+Forwards can change on a running gateway, and so can the egress policy until a
+deadline (see
+[network-egress.md](network-egress.md#swapping-the-policy-until-a-deadline)).
+The subnet is read once at startup, so changing it means restarting the
+gateway, which drops every member of its network.
 
 ### Who is on a gateway
 

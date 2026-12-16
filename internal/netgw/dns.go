@@ -45,9 +45,26 @@ type resolver interface {
 type dnsHandler struct {
 	zones    []gvntypes.Zone
 	upstream resolver
-	policy   *Policy
+	policy   policySource
 	diverts  *diverts
 	rejects  *rejectLog
+}
+
+// policySource gives the policy in force. A *Policy is its own; a running
+// gateway's is the egress state, whose policy can be swapped.
+type policySource interface {
+	inForce() *Policy
+}
+
+func (p *Policy) inForce() *Policy { return p }
+
+// currentPolicy is the policy one query is answered under. It is read once
+// per query, so a swap in the middle of one does not mix two policies.
+func (h *dnsHandler) currentPolicy() *Policy {
+	if h.policy == nil {
+		return nil
+	}
+	return h.policy.inForce()
 }
 
 func (h *dnsHandler) handle(w dns.ResponseWriter, r *dns.Msg, maxSize int) {
@@ -77,14 +94,15 @@ func (h *dnsHandler) addAnswers(m *dns.Msg, guest netip.Addr) {
 		if h.addLocalAnswers(m, q) {
 			continue
 		}
-		allowed := h.policy.AllowsQuery(q.Name)
+		policy := h.currentPolicy()
+		allowed := policy.AllowsQuery(q.Name)
 		if !allowed && !h.diverts.coversName(q.Name) {
 			h.rejects.reportQuery(guest, q)
 			m.Answer = nil
 			m.Rcode = dns.RcodeRefused
 			return
 		}
-		h.addUpstreamAnswers(m, q, guest, allowed)
+		h.addUpstreamAnswers(m, q, guest, policy, allowed)
 	}
 }
 
@@ -117,8 +135,12 @@ func guestAddr(a net.Addr) netip.Addr {
 // pin puts the addresses of an answer in the asking guest's set, so a rule
 // written against a name is enforceable against a packet. Only the gateway's
 // own answers are pinned, which is what ties the two together.
-func (h *dnsHandler) pin(guest netip.Addr, name string, ips []net.IP) {
-	if h.policy == nil || !guest.IsValid() {
+//
+// The answer is pinned under policy, the one the query was answered under. If
+// that policy was swapped out meanwhile the pin goes with it, which is the
+// safe way round: the guest asks again under the policy now in force.
+func (h *dnsHandler) pin(policy *Policy, guest netip.Addr, name string, ips []net.IP) {
+	if policy == nil || !guest.IsValid() {
 		return
 	}
 	addrs := make([]netip.Addr, 0, len(ips))
@@ -127,13 +149,13 @@ func (h *dnsHandler) pin(guest netip.Addr, name string, ips []net.IP) {
 			addrs = append(addrs, addr.Unmap())
 		}
 	}
-	h.policy.Pin(guest, addrs, h.policy.DeniesQuery(name))
+	policy.pinAnswer(guest, name, addrs, policy.DeniesQuery(name), time.Now().Add(pinTTL+pinGrace))
 }
 
 // answerTTL is both what the gateway tells the guest and how long it honours
 // the answer for. They are the same number on purpose.
-func (h *dnsHandler) answerTTL() uint32 {
-	if !h.policy.HasHostRules() {
+func (h *dnsHandler) answerTTL(policy *Policy) uint32 {
+	if !policy.HasHostRules() {
 		return 0
 	}
 	return uint32(pinTTL.Seconds())
@@ -194,10 +216,10 @@ func (h *dnsHandler) addLocalAnswers(m *dns.Msg, q dns.Question) bool {
 }
 
 // addUpstreamAnswers asks the host's resolver. pin says whether the addresses
-// of an A answer are pinned for the guest.
-func (h *dnsHandler) addUpstreamAnswers(m *dns.Msg, q dns.Question, guest netip.Addr, pin bool) {
+// of an A answer are pinned for the guest under policy.
+func (h *dnsHandler) addUpstreamAnswers(m *dns.Msg, q dns.Question, guest netip.Addr, policy *Policy, pin bool) {
 	ctx := context.TODO()
-	ttl := h.answerTTL()
+	ttl := h.answerTTL(policy)
 	switch q.Qtype {
 	case dns.TypeA:
 		addrs, err := h.upstream.LookupIPAddr(ctx, q.Name)
@@ -220,7 +242,7 @@ func (h *dnsHandler) addUpstreamAnswers(m *dns.Msg, q dns.Question, guest netip.
 		}
 		h.diverts.learn(q.Name, learned)
 		if pin {
-			h.pin(guest, q.Name, pinned)
+			h.pin(policy, guest, q.Name, pinned)
 		}
 	case dns.TypeCNAME:
 		cname, err := h.upstream.LookupCNAME(ctx, q.Name)
