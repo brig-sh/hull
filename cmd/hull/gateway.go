@@ -102,8 +102,18 @@ and no egress rule applies to it.
 With --api the gateway serves /forwards on that socket, which publishes a
 guest port and withdraws it again while the guest is running. GET lists what
 is published, POST takes {protocol, local, remote}, and DELETE takes protocol
-and local as query parameters. This is the only part of a running gateway
-that can change; the network and the rules are read once at startup.
+and local as query parameters.
+
+With --api and --egress-default the gateway also serves /egress, which puts
+another egress policy in force until a deadline and then goes back to the
+one it started with. PUT takes {default, allow, deny, until}: the rules are
+spelled as --egress-allow and --egress-deny are, and until is an RFC 3339
+time in the future. A second PUT replaces the first, deadline and all.
+DELETE goes back now. Diverts stay as the gateway started with them. At each
+change every open connection is judged again under the policy now in force
+and closed if it does not allow it. A gateway started without
+--egress-default refuses PUT /egress with 409. Everything else about a
+running gateway is read once at startup.
 
 IPv6 is dropped outright. The netstack does not forward IPv6 yet, so no
 guest reaches the outside world over it, with or without a policy.
@@ -124,7 +134,7 @@ the ports a --divert names are served, and every other connection to it is
 reset (TCP) or dropped (UDP).`),
 		Flags: []cli.Flag{
 			&cli.StringFlag{Name: "socket", Required: true, Usage: "control socket path (required)"},
-			&cli.StringFlag{Name: "api", Usage: "HTTP API socket path (probe, leases, /forwards, /diverts and /members)"},
+			&cli.StringFlag{Name: "api", Usage: "HTTP API socket path (probe, leases, /forwards, /diverts, /members and /egress)"},
 			&cli.StringFlag{Name: "qemu-socket", Usage: "unix socket for the QEMU stream netdev, used by both the QEMU and HVI backends (default: --socket plus .qemu)"},
 			&cli.StringFlag{Name: "subnet", Value: "10.87.0.0/24", Usage: "virtual subnet CIDR"},
 			&cli.StringFlag{Name: "gateway-ip", Value: "10.87.0.1", Usage: "gateway IP on the subnet"},
@@ -349,6 +359,7 @@ func runGateway(ctx context.Context, sockPath, apiPath, qemuSockPath, subnet, ga
 			_ = json.NewEncoder(w).Encode(vn.Diverts())
 		})
 		mux.Handle("GET /members", membersHandler(vn))
+		mux.Handle("/egress", egressHandler(vn))
 		srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 		go func() { _ = srv.Serve(apiL) }()
 	}
@@ -973,9 +984,9 @@ func qemuGatewaySock(controlSock string) string {
 //	POST   /forwards  {protocol, local, remote}   publish one
 //	DELETE /forwards?protocol=tcp&local=addr:port withdraw one
 //
-// A forward is the one thing about a running gateway that can change. The
-// network and the egress rules are read once at startup, so a caller that
-// wants either of those restarts the gateway; a caller that wants a port
+// A forward can change on a running gateway, as can the egress policy for a
+// while (see egressHandler). The network is read once at startup, so a caller
+// that wants it changed restarts the gateway; a caller that wants a port
 // published does not, because restarting drops every member of the network
 // and the guest whose port this is would be one of them.
 //
@@ -1045,6 +1056,86 @@ func forwardStatus(err error) int {
 	case errors.Is(err, netgw.ErrForwardNotFound):
 		return http.StatusNotFound
 	case errors.Is(err, netgw.ErrForwardInvalid):
+		return http.StatusBadRequest
+	default:
+		return http.StatusInternalServerError
+	}
+}
+
+// egressSwap is the body of PUT /egress. The rules are spelled as the
+// --egress-allow and --egress-deny values are, and until is RFC 3339.
+type egressSwap struct {
+	Default string   `json:"default"`
+	Allow   []string `json:"allow"`
+	Deny    []string `json:"deny"`
+	Until   string   `json:"until"`
+}
+
+// egressSwapper is what the endpoint needs of a gateway's network. An
+// interface for the reason forwarder is one.
+type egressSwapper interface {
+	SwapEgress(def string, allow, deny []string, until time.Time) error
+	RevertEgress()
+}
+
+// egressBodyLimit bounds a PUT /egress body. A policy is a handful of rules.
+const egressBodyLimit = 1 << 20
+
+// egressHandler serves the gateway's egress swap.
+//
+//	PUT    /egress  {default, allow, deny, until}  put a policy in force until until
+//	DELETE /egress                                 go back to the policy at start, now
+//
+// The gateway keeps the deadline and the policy it started with itself, and
+// goes back on its own when the deadline comes. A refusal is a 4xx with a
+// one-line reason in the body: 409 for a gateway started with no egress
+// policy, which has nothing to go back to, and 400 for a request it will not
+// take. A field the gateway does not know is refused rather than ignored, so
+// a misspelled rule list is not quietly dropped from a policy.
+func egressHandler(vn egressSwapper) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodPut:
+			var req egressSwap
+			dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, egressBodyLimit))
+			dec.DisallowUnknownFields()
+			if err := dec.Decode(&req); err != nil {
+				http.Error(w, "cannot parse the egress swap: "+err.Error(), http.StatusBadRequest)
+				return
+			}
+			if err := dec.Decode(&struct{}{}); err != io.EOF {
+				http.Error(w, "cannot parse the egress swap: more than one JSON value in the body", http.StatusBadRequest)
+				return
+			}
+			if req.Until == "" {
+				http.Error(w, "the egress swap has no until", http.StatusBadRequest)
+				return
+			}
+			until, err := time.Parse(time.RFC3339, req.Until)
+			if err != nil {
+				http.Error(w, fmt.Sprintf("until %q is not an RFC 3339 time", req.Until), http.StatusBadRequest)
+				return
+			}
+			if err := vn.SwapEgress(req.Default, req.Allow, req.Deny, until); err != nil {
+				http.Error(w, err.Error(), egressStatus(err))
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+		case http.MethodDelete:
+			vn.RevertEgress()
+			w.WriteHeader(http.StatusOK)
+		default:
+			http.Error(w, "use PUT or DELETE", http.StatusMethodNotAllowed)
+		}
+	})
+}
+
+// egressStatus maps a refused swap to the status a caller can act on.
+func egressStatus(err error) int {
+	switch {
+	case errors.Is(err, netgw.ErrEgressUnfiltered):
+		return http.StatusConflict
+	case errors.Is(err, netgw.ErrEgressInvalid):
 		return http.StatusBadRequest
 	default:
 		return http.StatusInternalServerError

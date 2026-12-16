@@ -72,7 +72,8 @@ type Config struct {
 	// DNSZones are records the gateway's own resolver answers from.
 	DNSZones []gvntypes.Zone
 	// Egress is the policy every connection out of the virtual network is
-	// checked against. A nil policy forwards everything.
+	// checked against. A nil policy forwards everything. It is the base: a
+	// policy swapped in with SwapEgress goes back to it. See egressswap.go.
 	Egress *Policy
 	// EgressRefresh is how often the literal host rules are re-resolved so
 	// the policy follows a name whose addresses rotate. Zero turns it off.
@@ -87,6 +88,9 @@ type Config struct {
 	// resolve is the host-side resolver the gateway forwards to. Tests
 	// replace it; nil means the host's own.
 	resolve resolver
+	// clock keeps the deadline of a swapped egress policy. Tests replace
+	// it; nil means the system's.
+	clock clock
 }
 
 // Network is a running user-mode network. Members join it by handing over a
@@ -96,7 +100,7 @@ type Network struct {
 	networkSwitch *tap.Switch
 	ipPool        *tap.IPPool
 	forwards      *forwards
-	egress        *Policy
+	egress        *egressState
 	resolver      resolver
 	egressRefresh time.Duration
 	diverts       *diverts
@@ -130,7 +134,8 @@ func New(cfg Config) (*Network, error) {
 		return nil, fmt.Errorf("cannot create network stack: %w", err)
 	}
 	divs := newDiverts(cfg.Diverts)
-	fwd, err := addServices(cfg, s, ipPool, divs)
+	egress := newEgressState(cfg.Egress, cfg.clock, upstreamResolver(cfg), cfg.EgressRefresh)
+	fwd, err := addServices(cfg, s, ipPool, divs, egress)
 	if err != nil {
 		return nil, fmt.Errorf("cannot add network services: %w", err)
 	}
@@ -140,7 +145,7 @@ func New(cfg Config) (*Network, error) {
 		networkSwitch:  networkSwitch,
 		ipPool:         ipPool,
 		forwards:       fwd,
-		egress:         cfg.Egress,
+		egress:         egress,
 		resolver:       upstreamResolver(cfg),
 		egressRefresh:  cfg.EgressRefresh,
 		diverts:        divs,
@@ -169,7 +174,28 @@ func (n *Network) Start(ctx context.Context) {
 	n.diverts.resolve(resolveCtx, n.resolver)
 	cancel()
 	go n.diverts.watch(ctx, n.resolver, n.egressRefresh)
-	go n.egress.WatchHosts(ctx, n.resolver, n.egressRefresh)
+	n.egress.start(ctx)
+}
+
+// SwapEgress puts the policy def, allow and deny describe in force until
+// until, then goes back to the policy the network was created with. The rules
+// are spelled as --egress-allow and --egress-deny are. A second swap before
+// the deadline replaces the first, deadline and all. Every flow open at the
+// swap is judged again under the new policy, and closed if it does not allow
+// it.
+//
+// It returns ErrEgressUnfiltered when the network has no policy to go back
+// to, and an error wrapping ErrEgressInvalid when the policy or the deadline
+// is refused.
+func (n *Network) SwapEgress(def string, allow, deny []string, until time.Time) error {
+	return n.egress.swap(def, allow, deny, until)
+}
+
+// RevertEgress puts the policy the network was created with back in force
+// now, closing the flows it does not allow. It does nothing when no swap is
+// in force.
+func (n *Network) RevertEgress() {
+	n.egress.revert("asked to")
 }
 
 // Diverts returns every divert with its counters.
@@ -319,17 +345,17 @@ func createStack(cfg Config, endpoint stack.LinkEndpoint) (*stack.Stack, error) 
 	return s, nil
 }
 
-func addServices(cfg Config, s *stack.Stack, ipPool *tap.IPPool, divs *diverts) (*forwards, error) {
+func addServices(cfg Config, s *stack.Stack, ipPool *tap.IPPool, divs *diverts, egress *egressState) (*forwards, error) {
 	dial := cfg.dial
 	if dial == nil {
 		dial = net.Dial
 	}
 	rejects := newRejectLog()
 	gateway := tcpip.AddrFrom4Slice(net.ParseIP(cfg.GatewayIP).To4())
-	s.SetTransportProtocolHandler(tcp.ProtocolNumber, tcpForwarder(s, cfg.Egress, divs, gateway, dial, rejects).HandlePacket)
-	s.SetTransportProtocolHandler(udp.ProtocolNumber, udpForwarder(s, cfg.Egress, divs, gateway, dial, rejects).HandlePacket)
+	s.SetTransportProtocolHandler(tcp.ProtocolNumber, tcpForwarder(s, egress, divs, gateway, dial, rejects).HandlePacket)
+	s.SetTransportProtocolHandler(udp.ProtocolNumber, udpForwarder(s, egress, divs, gateway, dial, rejects).HandlePacket)
 
-	if err := dnsServer(cfg, s, divs, rejects); err != nil {
+	if err := dnsServer(cfg, s, divs, egress, rejects); err != nil {
 		return nil, err
 	}
 	if err := dhcpServer(cfg, s, ipPool); err != nil {
@@ -338,7 +364,7 @@ func addServices(cfg Config, s *stack.Stack, ipPool *tap.IPPool, divs *diverts) 
 	return forwardHostVM(cfg, s)
 }
 
-func dnsServer(cfg Config, s *stack.Stack, divs *diverts, rejects *rejectLog) error {
+func dnsServer(cfg Config, s *stack.Stack, divs *diverts, egress *egressState, rejects *rejectLog) error {
 	gatewayAddr := tcpip.AddrFrom4Slice(net.ParseIP(cfg.GatewayIP).To4())
 	udpConn, err := gonet.DialUDP(s, &tcpip.FullAddress{NIC: nicID, Addr: gatewayAddr, Port: 53}, nil, ipv4.ProtocolNumber)
 	if err != nil {
@@ -349,7 +375,7 @@ func dnsServer(cfg Config, s *stack.Stack, divs *diverts, rejects *rejectLog) er
 		return err
 	}
 
-	handler := &dnsHandler{zones: cfg.DNSZones, upstream: upstreamResolver(cfg), policy: cfg.Egress, diverts: divs, rejects: rejects}
+	handler := &dnsHandler{zones: cfg.DNSZones, upstream: upstreamResolver(cfg), policy: egress, diverts: divs, rejects: rejects}
 	serve := func(srv *dns.Server, maxSize int) {
 		mux := dns.NewServeMux()
 		mux.HandleFunc(".", func(w dns.ResponseWriter, r *dns.Msg) { handler.handle(w, r, maxSize) })

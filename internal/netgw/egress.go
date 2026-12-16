@@ -116,12 +116,19 @@ type Policy struct {
 	// for everyone the policy covers.
 	resolvedAllow map[netip.Addr]time.Time
 	resolvedDeny  map[netip.Addr]time.Time
+	// resolvedHosts is the same addresses by the host rule that resolved
+	// to them, so a policy swapped in can judge them by name. See
+	// carryFrom.
+	resolvedHosts map[string]map[netip.Addr]time.Time
 }
 
 // guestPins holds one guest's pinned addresses and when each stops counting.
 type guestPins struct {
 	allow map[netip.Addr]time.Time
 	deny  map[netip.Addr]time.Time
+	// answers is what was pinned by the name that was asked, so a policy
+	// swapped in can judge each answer again. See carryFrom.
+	answers map[string]map[netip.Addr]time.Time
 }
 
 // ParseEgressPolicy turns the --egress-* flags into a policy. It returns nil
@@ -146,6 +153,7 @@ func ParseEgressPolicy(def string, allowRules, denyRules []string) (*Policy, err
 		pins:          map[netip.Addr]*guestPins{},
 		resolvedAllow: map[netip.Addr]time.Time{},
 		resolvedDeny:  map[netip.Addr]time.Time{},
+		resolvedHosts: map[string]map[netip.Addr]time.Time{},
 	}
 	var err error
 	if p.allow, err = parseRules("--egress-allow", allowRules); err != nil {
@@ -236,27 +244,55 @@ func (p *Policy) DeniesQuery(name string) bool {
 // Pin records the addresses an answer carried, for the guest that asked.
 // deny says which set they land in.
 func (p *Policy) Pin(guest netip.Addr, addrs []netip.Addr, deny bool) {
+	p.pinAnswer(guest, "", addrs, deny, time.Now().Add(pinTTL+pinGrace))
+}
+
+// pinAnswer is Pin for the answer to a query for name. The name is kept with
+// the addresses; an empty name pins them without one.
+func (p *Policy) pinAnswer(guest netip.Addr, name string, addrs []netip.Addr, deny bool, expiry time.Time) {
 	if p == nil || len(addrs) == 0 {
 		return
 	}
-	expiry := time.Now().Add(pinTTL + pinGrace)
 	guest = guest.Unmap()
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	pins := p.pins[guest]
 	if pins == nil {
-		pins = &guestPins{allow: map[netip.Addr]time.Time{}, deny: map[netip.Addr]time.Time{}}
+		pins = &guestPins{
+			allow:   map[netip.Addr]time.Time{},
+			deny:    map[netip.Addr]time.Time{},
+			answers: map[string]map[netip.Addr]time.Time{},
+		}
 		p.pins[guest] = pins
 	}
 	set := pins.allow
 	if deny {
 		set = pins.deny
 	}
+	var answer map[netip.Addr]time.Time
+	if name != "" {
+		name = normalizeName(name)
+		if answer = pins.answers[name]; answer == nil {
+			answer = map[netip.Addr]time.Time{}
+			pins.answers[name] = answer
+		}
+	}
 	for _, addr := range addrs {
-		set[addr.Unmap()] = expiry
+		addr = addr.Unmap()
+		set[addr] = later(set[addr], expiry)
+		if answer != nil {
+			answer[addr] = later(answer[addr], expiry)
+		}
 	}
 	p.sweepLocked()
+}
+
+func later(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
 }
 
 // sweepLocked drops expired pins. A guest address comes back into use when
@@ -275,7 +311,17 @@ func (p *Policy) sweepLocked() {
 				delete(pins.deny, addr)
 			}
 		}
-		if len(pins.allow) == 0 && len(pins.deny) == 0 {
+		for name, answer := range pins.answers {
+			for addr, expiry := range answer {
+				if now.After(expiry) {
+					delete(answer, addr)
+				}
+			}
+			if len(answer) == 0 {
+				delete(pins.answers, name)
+			}
+		}
+		if len(pins.allow) == 0 && len(pins.deny) == 0 && len(pins.answers) == 0 {
 			delete(p.pins, guest)
 		}
 	}
@@ -398,12 +444,8 @@ func (p *Policy) RefreshHosts(ctx context.Context, res resolver, retention time.
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for _, addr := range allow {
-		p.resolvedAllow[addr] = expiry
-	}
-	for _, addr := range deny {
-		p.resolvedDeny[addr] = expiry
-	}
+	p.addResolvedLocked(allow, p.resolvedAllow, expiry)
+	p.addResolvedLocked(deny, p.resolvedDeny, expiry)
 	now := time.Now()
 	for addr, at := range p.resolvedAllow {
 		if now.After(at) {
@@ -415,10 +457,37 @@ func (p *Policy) RefreshHosts(ctx context.Context, res resolver, retention time.
 			delete(p.resolvedDeny, addr)
 		}
 	}
+	for host, addrs := range p.resolvedHosts {
+		for addr, at := range addrs {
+			if now.After(at) {
+				delete(addrs, addr)
+			}
+		}
+		if len(addrs) == 0 {
+			delete(p.resolvedHosts, host)
+		}
+	}
 }
 
-func resolveHosts(ctx context.Context, res resolver, hosts []string) []netip.Addr {
-	var out []netip.Addr
+// addResolvedLocked records what each host resolved to in set, and by host.
+func (p *Policy) addResolvedLocked(byHost map[string][]netip.Addr, set map[netip.Addr]time.Time, expiry time.Time) {
+	for host, addrs := range byHost {
+		named := p.resolvedHosts[host]
+		if named == nil {
+			named = map[netip.Addr]time.Time{}
+			p.resolvedHosts[host] = named
+		}
+		for _, addr := range addrs {
+			set[addr] = later(set[addr], expiry)
+			named[addr] = later(named[addr], expiry)
+		}
+	}
+}
+
+// resolveHosts resolves each host, and returns what each one that answered
+// resolved to.
+func resolveHosts(ctx context.Context, res resolver, hosts []string) map[string][]netip.Addr {
+	out := map[string][]netip.Addr{}
 	for _, host := range hosts {
 		ips, err := res.LookupIPAddr(ctx, host)
 		if err != nil {
@@ -427,7 +496,7 @@ func resolveHosts(ctx context.Context, res resolver, hosts []string) []netip.Add
 		}
 		for _, ip := range ips {
 			if addr, ok := netip.AddrFromSlice(ip.IP); ok {
-				out = append(out, addr.Unmap())
+				out[host] = append(out[host], addr.Unmap())
 			}
 		}
 	}
