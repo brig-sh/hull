@@ -69,9 +69,11 @@ struct VMConfig {
     var agentSockPath: String = ""
     var macAddress: String = ""
     var netFD: Int32 = -1
-    // Attach no network device at all. Absence of --net-fd cannot mean this:
-    // it already means "use Apple NAT", so a guest asked for no network got
-    // the internet. The request has to be said out loud.
+    // Attach no network device at all. The guest's network is either hull's
+    // gateway (--net-fd) or nothing (--no-net), and one of them has to be said
+    // out loud: there is no Apple NAT fallback, so a run that names neither
+    // is refused rather than handed a route to the internet that bypasses the
+    // gateway's egress policy.
     var noNet = false
     var stopGraceSeconds: Int = 10
     var sharedDirs: [SharedDir] = []
@@ -189,6 +191,17 @@ struct VMConfig {
         }
 
         guard !config.kernelPath.isEmpty else {
+            return nil
+        }
+
+        if config.noNet && config.netFD >= 0 {
+            print("VZRunner: --no-net and --net-fd both name the guest's network; pass one", to: &standardError)
+            return nil
+        }
+        if !config.noNet && config.netFD < 0 {
+            print("VZRunner: no network named: pass --net-fd <n> (hull's gateway) or --no-net. "
+                  + "There is no Apple NAT fallback; it would bypass the gateway's egress policy",
+                  to: &standardError)
             return nil
         }
 
@@ -926,12 +939,13 @@ class VZManager: NSObject, VZVirtualMachineDelegate {
         vmConfig.directorySharingDevices = dirSharingDevices
 
         // Network (NAT)
-        // Single NIC. Default: Apple NAT. With --net-fd, the guest's only
-        // interface is instead backed by an inherited datagram socket
-        // (VZFileHandleNetworkDeviceAttachment) connected to a user-mode
-        // gateway — Apple's NAT isolates guests from each other, and this
-        // keeps guest-visible topology identical to urunc on Linux (one
-        // kernel-configured interface).
+        // Single NIC, backed by an inherited datagram socket
+        // (VZFileHandleNetworkDeviceAttachment) connected to hull's user-mode
+        // gateway, which applies the egress policy and keeps guest-visible
+        // topology identical to urunc on Linux (one kernel-configured
+        // interface). Apple NAT is never attached: it would give the guest a
+        // route to the internet the gateway never sees. parse() refuses a run
+        // that names neither --net-fd nor --no-net.
         //
         // With --no-net there is no NIC in the configuration at all, which is
         // the only honest way to serve `hull run --net none` here: an attached
@@ -945,14 +959,10 @@ class VZManager: NSObject, VZVirtualMachineDelegate {
             print("VZRunner: no network device attached (--no-net)", to: &standardError)
         } else {
             let netConfig = VZVirtioNetworkDeviceConfiguration()
-            if config.netFD >= 0 {
-                netConfig.attachment = VZFileHandleNetworkDeviceAttachment(
-                    fileHandle: FileHandle(fileDescriptor: config.netFD)
-                )
-                print("VZRunner: NIC backed by gateway fd \(config.netFD)", to: &standardError)
-            } else {
-                netConfig.attachment = VZNATNetworkDeviceAttachment()
-            }
+            netConfig.attachment = VZFileHandleNetworkDeviceAttachment(
+                fileHandle: FileHandle(fileDescriptor: config.netFD)
+            )
+            print("VZRunner: NIC backed by gateway fd \(config.netFD)", to: &standardError)
             if !config.macAddress.isEmpty {
                 guard let mac = VZMACAddress(string: config.macAddress) else {
                     print("VZRunner: invalid --mac '\(config.macAddress)'", to: &standardError)
@@ -1517,7 +1527,7 @@ struct VzRunner {
         }
 
         guard let config = VMConfig.parse(args) else {
-            print("Usage: vz-runner --kernel <path> [--initrd <path>] [--rootfs <path>] [--disk <path>]... [--disk-ro <path>]... [--cmdline <string>] [--mem MB] [--cpus N] [--efi] [--share <path> <tag>] [--mac <address>] [--net-fd <n>] [--stop-grace <s>] [--qmp socket] [--state-dir <dir>] [--restore] [--gui] [--gui-title <str>] [--rosetta]", to: &standardError)
+            print("Usage: vz-runner --kernel <path> [--initrd <path>] [--rootfs <path>] [--disk <path>]... [--disk-ro <path>]... [--cmdline <string>] [--mem MB] [--cpus N] [--efi] [--share <path> <tag>] [--mac <address>] [--net-fd <n>] [--stop-grace <s>] [--qmp socket] [--state-dir <dir>] [--restore] [--gui] [--gui-title <str>] [--rosetta]; one of --net-fd or --no-net is required", to: &standardError)
             exit(1)
         }
 

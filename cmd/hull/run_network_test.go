@@ -93,10 +93,10 @@ func TestVzRunnerHonoursNoNet(t *testing.T) {
 	}
 }
 
-// hvi cannot honor a net mode other than none without the gateway; see
-// checkHviNetworking. The gateway case must keep working, because `hull
+// hvi and vz take no net mode other than none without the gateway; see
+// checkGatewayNetworking. The gateway case must keep working, because `hull
 // compose` drives it.
-func TestCheckHviNetworking(t *testing.T) {
+func TestCheckGatewayNetworking(t *testing.T) {
 	const sock = "/tmp/gw.sock"
 	tests := []struct {
 		name        string
@@ -113,12 +113,15 @@ func TestCheckHviNetworking(t *testing.T) {
 		// treated as "networking on" everywhere else in the run path. It has
 		// to be refused here too, or the check is bypassed by a typo.
 		{name: "hvi unrecognised net mode is refused", vmm: hypervisors.HviVmm, netMode: "shred", wantErr: true},
-		{name: "vz shared is untouched", vmm: hypervisors.VzVmm, netMode: "shared"},
+		{name: "vz shared without a gateway is refused", vmm: hypervisors.VzVmm, netMode: "shared", wantErr: true},
+		{name: "vz shared with a gateway is allowed", vmm: hypervisors.VzVmm, netMode: "shared", gatewaySock: sock},
+		{name: "vz none needs no gateway", vmm: hypervisors.VzVmm, netMode: "none"},
+		{name: "vz unrecognised net mode is refused", vmm: hypervisors.VzVmm, netMode: "shred", wantErr: true},
 		{name: "qemu shared is untouched", vmm: hypervisors.QemuVmm, netMode: "shared"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			err := checkHviNetworking(tc.vmm, tc.netMode, tc.gatewaySock)
+			err := checkGatewayNetworking(tc.vmm, tc.netMode, tc.gatewaySock)
 			if tc.wantErr {
 				if err == nil {
 					t.Fatal("expected a refusal, got nil")
@@ -135,5 +138,27 @@ func TestCheckHviNetworking(t *testing.T) {
 				t.Fatalf("expected no error, got %v", err)
 			}
 		})
+	}
+}
+
+// A checkpoint from the Apple NAT days names no network on the runner's
+// command line, and restoring it is refused with a reason; the gateway and
+// no-network forms restore as before.
+func TestRequireNamedNetwork(t *testing.T) {
+	base := []string{"/opt/hull/vz-runner", "--kernel", "/k", "--state-dir", "/s"}
+	if err := requireNamedNetwork("i", append(slices.Clone(base), "--net-fd", "3")); err != nil {
+		t.Errorf("gateway checkpoint refused: %v", err)
+	}
+	if err := requireNamedNetwork("i", append(slices.Clone(base), "--no-net")); err != nil {
+		t.Errorf("no-network checkpoint refused: %v", err)
+	}
+	err := requireNamedNetwork("i", base)
+	if err == nil {
+		t.Fatal("Apple NAT checkpoint restored without a word")
+	}
+	for _, want := range []string{"Apple NAT", "--gateway-sock", "--net none"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("refusal does not mention %q: %v", want, err)
+		}
 	}
 }
