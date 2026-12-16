@@ -84,6 +84,7 @@ struct VMConfig {
     var gui = false                 // show the guest display in a native macOS window
     var guiTitle = "urunc"          // window title in --gui mode
     var rosetta = false             // share the Rosetta translator so the arm64 guest kernel can run amd64 userspace
+    var sandboxID = ""              // the hull instance this VM serves; named in the log, as hvi's --sandbox-id
 
     static func parse(_ args: [String]) -> VMConfig? {
         var config = VMConfig()
@@ -169,6 +170,9 @@ struct VMConfig {
                 if i < args.count { config.guiTitle = args[i] }
             case "--rosetta":
                 config.rosetta = true
+            case "--sandbox-id":
+                i += 1
+                if i < args.count { config.sandboxID = args[i] }
             case "--share", "--share-ro":
                 // Format: --share <path> <tag>, or --share-ro for a share the
                 // guest must not be able to write to. Path and tag are separate
@@ -1234,6 +1238,9 @@ class VZManager: NSObject, VZVirtualMachineDelegate {
             let vm = try createVM()
 
             let bootMode = config.useDirectBoot ? "direct" : "EFI"
+            if !config.sandboxID.isEmpty {
+                print("VZRunner: sandbox \(config.sandboxID)", to: &standardError)
+            }
             print("VZRunner: Starting VM (\(bootMode) boot)", to: &standardError)
             print("  Kernel: \(config.kernelPath)", to: &standardError)
             if !config.initrdPath.isEmpty { print("  Initrd: \(config.initrdPath)", to: &standardError) }
@@ -1527,7 +1534,7 @@ struct VzRunner {
         }
 
         guard let config = VMConfig.parse(args) else {
-            print("Usage: vz-runner --kernel <path> [--initrd <path>] [--rootfs <path>] [--disk <path>]... [--disk-ro <path>]... [--cmdline <string>] [--mem MB] [--cpus N] [--efi] [--share <path> <tag>] [--mac <address>] [--net-fd <n>] [--stop-grace <s>] [--qmp socket] [--state-dir <dir>] [--restore] [--gui] [--gui-title <str>] [--rosetta]; one of --net-fd or --no-net is required", to: &standardError)
+            print("Usage: vz-runner --kernel <path> [--initrd <path>] [--rootfs <path>] [--disk <path>]... [--disk-ro <path>]... [--cmdline <string>] [--mem MB] [--cpus N] [--efi] [--share <path> <tag>] [--mac <address>] [--net-fd <n>] [--stop-grace <s>] [--qmp socket] [--state-dir <dir>] [--restore] [--gui] [--gui-title <str>] [--rosetta] [--sandbox-id <id>]; one of --net-fd or --no-net is required", to: &standardError)
             exit(1)
         }
 
