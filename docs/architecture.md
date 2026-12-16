@@ -49,8 +49,8 @@ diagram above keeps them apart:
 
 - **`vz`** runs `vz-runner`, a Swift program that calls
   **Virtualization.framework**. That is Apple's high-level VM abstraction. It
-  supplies the device model, the NAT network and the save and restore calls
-  that checkpointing uses.
+  supplies the device model and the save and restore calls that checkpointing
+  uses. The network comes from hull's gateway, not from the framework's NAT.
 - **`hvi`** runs `hvi`, a Rust program that calls **Hypervisor.framework**
   directly. It owns guest RAM and the vCPUs, and it implements its own virtio
   device model. That is what lets brig give a workload the same device model on

@@ -89,7 +89,7 @@ Networking is the part where the three backends differ most, so read
 Now run something that stays up, and clean it up:
 
 ```bash
-ID=$(hull run -d --hypervisor vz --net shared ubuntu:latest sleep 300)
+ID=$(hull run -d --hypervisor vz ubuntu:latest sleep 300)
 hull ps
 hull logs "$ID"
 hull exec -t "$ID" /bin/sh -c 'cat /etc/os-release'
@@ -118,18 +118,19 @@ Three backends exist. They are not equivalent, and the gaps are real:
 | Ships with hull | yes, as `vz-runner` | yes, as `hvi` | no, `brew install qemu` |
 | Rootfs modes | virtiofs, ext4 block | virtiofs on an APFS clone, ext4 block | 9pfs, ext4 block |
 | Boots a plain image with no kernel | yes | yes | **no** |
-| `--net shared` | NAT, works with no extra privilege | **refused**, see below | vmnet, needs root or a QEMU signed for `com.apple.vm.networking` |
+| `--net shared` | **refused** without the gateway, see below | **refused** without the gateway, see below | vmnet, needs root or a QEMU signed for `com.apple.vm.networking` |
 | `--gateway-sock` | yes | yes | yes |
 | `exec` | yes | yes | yes |
 | Checkpoint and restore | yes, with a block rootfs | no | no |
 | GUI window, Rosetta | yes | no | no |
 
-**The `hvi` networking gap is the one to know.** hvi's built-in stack answers
-ARP, ICMP and DHCP from inside the VMM and forwards nothing, and its own
-deny-default sandbox denies the VMM outbound traffic anyway. So `--net shared`
-on `hvi` without `--gateway-sock` is **refused**, with an error naming the
-gateway, rather than booting a guest that takes an address and reaches nothing.
-For networking on `hvi`, use the gateway.
+**`vz` and `hvi` are networked only through the gateway.** hvi's built-in
+stack answers ARP, ICMP and DHCP from inside the VMM and forwards nothing, and
+its own deny-default sandbox denies the VMM outbound traffic anyway. vz-runner
+no longer attaches Apple NAT, which would give the guest a route the gateway's
+egress policy never sees. So `--net shared` on `vz` or `hvi` without
+`--gateway-sock` is **refused**, with an error naming the gateway. For
+networking on either, use the gateway.
 
 `--gateway-sock` works on all three backends and needs no entitlement and no
 root. Compose starts a gateway for you, one per project. That makes the gateway
