@@ -15,9 +15,14 @@
 package hypervisors
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"fmt"
+	"os/exec"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // HviDarwin runs an arm64 Linux guest with Hypervisor.framework and hvi's
@@ -132,7 +137,52 @@ func (h *HviDarwin) BuildExecCmd(args ExecArgs) ([]string, error) {
 	if args.ContainerID != "" {
 		cmd = append(cmd, "--sandbox-id", args.ContainerID)
 	}
+	if args.NestedVirt {
+		cmd = append(cmd, "--nested-virt")
+	}
 	return cmd, nil
+}
+
+// hviCapsTimeout bounds `hvi caps --json`. It asks Hypervisor.framework one
+// question and creates no VM, so anything longer is an hvi that hangs.
+const hviCapsTimeout = 10 * time.Second
+
+// HviNestedVirt asks the hvi at binaryPath whether it can give a guest EL2 on
+// this host, with `hvi caps --json`, and returns its reason when it cannot.
+// It creates no VM. The document is {"schemaVersion":1,"nestedVirt":
+// {"supported":bool,"detail":string}}, whose keys hvi only ever adds to.
+//
+// An hvi that has no caps command, or whose answer has no nestedVirt, is one
+// built before --nested-virt existed, and cannot: it would refuse the flag
+// only once it runs, which looks from outside like a guest that never came
+// up. A caps that fails is a no too, with what it printed.
+func HviNestedVirt(binaryPath string) (bool, string) {
+	ctx, cancel := context.WithTimeout(context.Background(), hviCapsTimeout)
+	defer cancel()
+	var stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, binaryPath, "caps", "--json")
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		return false, "hvi caps --json failed (an hvi built before --nested-virt has no caps): " + msg
+	}
+	var caps struct {
+		NestedVirt *struct {
+			Supported bool   `json:"supported"`
+			Detail    string `json:"detail"`
+		} `json:"nestedVirt"`
+	}
+	if err := json.Unmarshal(out, &caps); err != nil {
+		return false, fmt.Sprintf("hvi caps --json printed no JSON: %v", err)
+	}
+	if caps.NestedVirt == nil {
+		return false, "hvi caps --json says nothing of nested virtualization"
+	}
+	return caps.NestedVirt.Supported, caps.NestedVirt.Detail
 }
 
 // checkBlockDevs refuses a disk with no path and a path listed twice. The

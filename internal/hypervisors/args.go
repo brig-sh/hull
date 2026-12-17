@@ -76,6 +76,10 @@ type ExecArgs struct {
 	GuestGID  uint32 // The gid that owns the exported files in the guest
 	GUI       bool   // Open a window for the guest display
 	GUITitle  string // The title of that window
+	// NestedVirt gives the guest EL2, so its kernel can run KVM. Read by
+	// hvi, which takes it as --nested-virt. vz-runner takes the same flag
+	// from hull's own append, as it does --rosetta.
+	NestedVirt bool
 }
 
 // EffectiveBlockDevs returns the disks to attach, in order: BlockDevs when

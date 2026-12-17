@@ -134,6 +134,10 @@ func runCommand() *cli.Command {
 				Name:  "rosetta",
 				Usage: "run an amd64 rootfs under Rosetta translation (Vz only; the kernel stays arm64)",
 			},
+			&cli.BoolFlag{
+				Name:  "nested-virt",
+				Usage: "give the guest EL2 so its kernel can run KVM (hvi or Vz; macOS 15 and an M3 or later). HULL_NESTED_VIRT=1 sets it too",
+			},
 			&cli.StringFlag{
 				Name:  "platform",
 				Value: ociclient.DefaultPlatform,
@@ -516,6 +520,20 @@ func runInstance(ctx context.Context, cmd *cli.Command) error {
 	rosetta := cmd.Bool("rosetta") || ociSpec.Annotations["com.urunc.darwin.rosetta"] == "true"
 	if rosetta && vmmType != hypervisors.VzVmm {
 		return fmt.Errorf("--rosetta is only supported with the Vz hypervisor (got %q)", vmmName)
+	}
+	nestedVirt, err := wantNestedVirt(cmd.Bool("nested-virt"), os.Getenv("HULL_NESTED_VIRT"), vmmType)
+	if err != nil {
+		return err
+	}
+	// Before the boot assets are fetched: an hvi that cannot nest is
+	// refused with nothing more done for a guest it would not boot. One
+	// that is not installed is NewVMM's to report.
+	if nestedVirt && vmmType == hypervisors.HviVmm {
+		if hviPath, pathErr := hypervisors.DarwinHviPath(); pathErr == nil {
+			if err := checkHviNestedVirt(hviPath, hviNestedVirt); err != nil {
+				return err
+			}
+		}
 	}
 
 	if err := checkGatewayNetworking(vmmType, netMode, gatewaySock); err != nil {
@@ -1487,6 +1505,7 @@ exec %s "$@"
 		AgentSockPath: s.InstanceAgentSocket(instanceName),
 		GUI:           gui,
 		GUITitle:      guiTitle,
+		NestedVirt:    nestedVirt,
 		Command:       kernelCmdline,
 		MemSizeB:      uint64(memMB) * 1024 * 1024,
 		VCPUs:         uint(cpus),
@@ -1547,6 +1566,9 @@ exec %s "$@"
 		// --net-fd: a vz-runner flag the shared exec builder does not know.
 		if rosetta {
 			cmdArgs = append(cmdArgs, "--rosetta")
+		}
+		if nestedVirt {
+			cmdArgs = append(cmdArgs, "--nested-virt")
 		}
 	}
 
@@ -3189,4 +3211,48 @@ func unikernelRootfsType(initrdPath, rootfsDiskImage, rootfsDir string,
 	default:
 		return ""
 	}
+}
+
+// wantNestedVirt reports whether this run gives the guest EL2, from the
+// --nested-virt flag or HULL_NESTED_VIRT=1. The variable exists so a caller
+// that drives hull, brig among them, can ask for it without a flag of its
+// own: brig hands hull its whole environment.
+//
+// vz-runner and hvi can do it, on macOS 15 and an M3 or later: vz-runner
+// through Virtualization.framework's nested virtualization, which it refuses
+// on a host without it before the VM exists, and hvi through
+// Hypervisor.framework's EL2, which checkHviNestedVirt asks it about before
+// the boot. Asked on qemu, it is refused here rather than dropped, because a
+// guest that silently has no /dev/kvm is the failure nobody would look for.
+func wantNestedVirt(flag bool, env string, vmm hypervisors.VmmType) (bool, error) {
+	switch env {
+	case "", "0":
+	case "1":
+		flag = true
+	default:
+		return false, fmt.Errorf("HULL_NESTED_VIRT must be 1, 0 or unset (got %q)", env)
+	}
+	if flag && vmm != hypervisors.VzVmm && vmm != hypervisors.HviVmm {
+		return false, fmt.Errorf("nested virtualization (--nested-virt or HULL_NESTED_VIRT=1) needs the hvi or "+
+			"the vz hypervisor (got %q)", vmm)
+	}
+	return flag, nil
+}
+
+// hviNestedVirt asks an hvi whether it can give a guest EL2. A variable, so
+// a test stands in for one.
+var hviNestedVirt = hypervisors.HviNestedVirt
+
+// checkHviNestedVirt refuses a nested run on an hvi that cannot give the
+// guest EL2, on this host or at all, before anything is started. hvi would
+// refuse --nested-virt only once it runs, after hull had reported the
+// instance starting, and the guest would just never come up.
+func checkHviNestedVirt(binaryPath string, ask func(string) (bool, string)) error {
+	ok, detail := ask(binaryPath)
+	if ok {
+		return nil
+	}
+	return fmt.Errorf("nested virtualization (--nested-virt or HULL_NESTED_VIRT=1) on hvi needs an hvi that "+
+		"can give the guest EL2, and %s cannot: %s. Install an hvi with nested virtualization, or pass "+
+		"--hypervisor vz", binaryPath, detail)
 }

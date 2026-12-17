@@ -114,6 +114,9 @@ func darwinQemuPath() (string, error) {
 	return p, nil
 }
 
+// DarwinHviPath is the hvi NewVMM starts for the hvi backend.
+func DarwinHviPath() (string, error) { return darwinHviPath() }
+
 // darwinHviPath resolves the hvi binary: an executable hvi next to the
 // running binary (where hull bundles its signed helpers, as it does
 // vz-runner) first, then PATH.
