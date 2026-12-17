@@ -242,7 +242,8 @@ func (p *Policy) DeniesQuery(name string) bool {
 }
 
 // Pin records the addresses an answer carried, for the guest that asked.
-// deny says which set they land in.
+// deny says which set they land in. A pin made here carries no name, so a
+// swap, which judges each pin again by name, drops it.
 func (p *Policy) Pin(guest netip.Addr, addrs []netip.Addr, deny bool) {
 	p.pinAnswer(guest, "", addrs, deny, time.Now().Add(pinTTL+pinGrace))
 }
