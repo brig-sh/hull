@@ -182,7 +182,8 @@ curl --unix-socket /tmp/gw.api -X DELETE http://gw/egress
 ```
 
 `allow` and `deny` are spelled as `--egress-allow` and `--egress-deny` are,
-and either may be left out. `until` is an RFC 3339 time. The new policy
+and either may be left out. `until` is an RFC 3339 time in the future and no
+more than 24 hours ahead. The new policy
 replaces the old one whole; diverts stay as the gateway started with them. A
 second `PUT` replaces the first, deadline and all, and `DELETE` goes back now.
 
@@ -201,7 +202,7 @@ A refusal is a 4xx with a one-line reason: 409 from a gateway started without
 `--egress-default`, which has nothing to go back to, and 400 for a body that
 does not parse, a field it does not know, a default other than `allow` or
 `deny`, a rule the gateway would refuse at start, or an `until` that is not in
-the future. A gateway without this answers 404.
+the future or is more than 24 hours ahead. A gateway without this answers 404.
 
 ## What this does not cover
 
