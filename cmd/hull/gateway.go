@@ -104,11 +104,11 @@ guest port and withdraws it again while the guest is running. GET lists what
 is published, POST takes {protocol, local, remote}, and DELETE takes protocol
 and local as query parameters.
 
-With --api and --egress-default the gateway also serves /egress, which puts
-another egress policy in force until a deadline and then goes back to the
-one it started with. PUT takes {default, allow, deny, until}: the rules are
-spelled as --egress-allow and --egress-deny are, and until is an RFC 3339
-time in the future. A second PUT replaces the first, deadline and all.
+With --api the gateway also serves /egress, which puts another egress policy
+in force until a deadline and then goes back to the one it started with. PUT
+takes {default, allow, deny, until}: the rules are spelled as --egress-allow
+and --egress-deny are, and until is an RFC 3339 time in the future and no
+more than 24 hours ahead. A second PUT replaces the first, deadline and all.
 DELETE goes back now. Diverts stay as the gateway started with them. At each
 change every open connection is judged again under the policy now in force
 and closed if it does not allow it. A gateway started without

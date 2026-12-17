@@ -232,6 +232,7 @@ func udpForwarder(s *stack.Stack, egress *egressState, divs *diverts, gateway tc
 		release, ok := egress.admit(toNetip(guest), toNetip(dst), func() { _ = p.Close() })
 		if !ok {
 			rejects.report("udp", toNetip(guest), toNetip(dst), port)
+			_ = p.Close()
 			ep.Close()
 			return
 		}

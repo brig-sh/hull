@@ -149,6 +149,11 @@ func (e *egressState) admit(guest, dst netip.Addr, stop func()) (release func(),
 	}, true
 }
 
+// maxSwapSpan bounds how far ahead a swap's deadline may be. A relaxation is
+// meant to be short; the bound also keeps the deadline inside the range
+// UnixNano can hold, past which it would wrap negative and expire at once.
+const maxSwapSpan = 24 * time.Hour
+
 // swap puts the policy def, allow and deny describe in force until until.
 // A swap made while another is in force replaces it, deadline and all.
 func (e *egressState) swap(def string, allow, deny []string, until time.Time) error {
@@ -167,6 +172,9 @@ func (e *egressState) swap(def string, allow, deny []string, until time.Time) er
 	now := e.clock.Now()
 	if !until.After(now) {
 		return fmt.Errorf("%w: until %s is not in the future", ErrEgressInvalid, until.UTC().Format(time.RFC3339))
+	}
+	if until.Sub(now) > maxSwapSpan {
+		return fmt.Errorf("%w: until %s is more than %s from now", ErrEgressInvalid, until.UTC().Format(time.RFC3339), maxSwapSpan)
 	}
 
 	e.mu.Lock()
@@ -303,6 +311,8 @@ func (p *Policy) carryFrom(old *Policy) {
 	}
 	old.mu.Unlock()
 
+	// Real time, not the state's clock: pin expiries are stamped and swept
+	// with time.Now, so they are compared against the same.
 	now := time.Now()
 	for _, a := range answers {
 		if !p.AllowsQuery(a.name) {

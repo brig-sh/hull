@@ -217,6 +217,33 @@ func TestEgressSwapRefusals(t *testing.T) {
 	}
 }
 
+// A deadline more than a day off is refused, including one so far off that
+// its UnixNano would wrap negative and expire the swap on the next check.
+func TestEgressSwapRefusesADeadlineTooFarAhead(t *testing.T) {
+	e, c := swapState(t)
+	for _, tc := range []struct {
+		what  string
+		until time.Time
+	}{
+		{"the year 9999", time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC)},
+		{"25 hours ahead", c.Now().Add(25 * time.Hour)},
+	} {
+		if err := e.swap("allow", nil, nil, tc.until); !errors.Is(err, ErrEgressInvalid) {
+			t.Fatalf("%s: err = %v, want ErrEgressInvalid", tc.what, err)
+		}
+		if e.current.Load() != e.base || e.deadline.Load() != 0 {
+			t.Fatalf("%s: a refused swap changed the policy in force", tc.what)
+		}
+	}
+
+	if err := e.swap("allow", nil, nil, c.Now().Add(time.Hour)); err != nil {
+		t.Fatalf("an hour ahead: %v", err)
+	}
+	if e.inForce() == e.base || !allows(e, netip.MustParseAddr("198.51.100.7")) {
+		t.Fatal("a swap an hour ahead is not in force")
+	}
+}
+
 // An answer pinned under a swapped-in policy goes with it, unless the base
 // would have pinned it too. Same for an answer pinned before the swap.
 func TestEgressSwapJudgesPinsByName(t *testing.T) {
