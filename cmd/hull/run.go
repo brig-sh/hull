@@ -3214,9 +3214,7 @@ func unikernelRootfsType(initrdPath, rootfsDiskImage, rootfsDir string,
 }
 
 // wantNestedVirt reports whether this run gives the guest EL2, from the
-// --nested-virt flag or HULL_NESTED_VIRT=1. The variable exists so a caller
-// that drives hull, brig among them, can ask for it without a flag of its
-// own: brig hands hull its whole environment.
+// --nested-virt flag or HULL_NESTED_VIRT=1 (nestedVirtRequested).
 //
 // vz-runner and hvi can do it, on macOS 15 and an M3 or later: vz-runner
 // through Virtualization.framework's nested virtualization, which it refuses
@@ -3225,12 +3223,9 @@ func unikernelRootfsType(initrdPath, rootfsDiskImage, rootfsDir string,
 // the boot. Asked on qemu, it is refused here rather than dropped, because a
 // guest that silently has no /dev/kvm is the failure nobody would look for.
 func wantNestedVirt(flag bool, env string, vmm hypervisors.VmmType) (bool, error) {
-	switch env {
-	case "", "0":
-	case "1":
-		flag = true
-	default:
-		return false, fmt.Errorf("HULL_NESTED_VIRT must be 1, 0 or unset (got %q)", env)
+	flag, err := nestedVirtRequested(flag, env)
+	if err != nil {
+		return false, err
 	}
 	if flag && vmm != hypervisors.VzVmm && vmm != hypervisors.HviVmm {
 		return false, fmt.Errorf("nested virtualization (--nested-virt or HULL_NESTED_VIRT=1) needs the hvi or "+

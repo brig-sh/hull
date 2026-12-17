@@ -128,6 +128,38 @@ func TestBundleGuest(t *testing.T) {
 	})
 }
 
+// The nested guest lives beside the regular one, in share/guest-nested, and
+// is looked for in the same installs, in the same order.
+func TestBundleNestedGuest(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root looks only at the system install")
+	}
+	user, system := bundleHost(t)
+	writeBundleGuest(t, user, nil)
+	_, _, ok, err := BundleNestedGuest()
+	if err != nil || ok {
+		t.Errorf("only a regular guest: BundleNestedGuest = %v, %v; want none", ok, err)
+	}
+	nested := filepath.Join(filepath.Dir(system), "guest-nested")
+	writeBundleGuest(t, nested, nil)
+	kernel, initrd, ok, err := BundleNestedGuest()
+	if err != nil || !ok || kernel != filepath.Join(nested, KernelName()) || initrd != filepath.Join(nested, InitrdName) {
+		t.Errorf("BundleNestedGuest = %q, %q, %v, %v; want the system install's nested files", kernel, initrd, ok, err)
+	}
+	ok, err = VerifyBundleFile(kernel)
+	if err != nil || !ok {
+		t.Errorf("VerifyBundleFile(%s) = %v, %v; want it checked against the SHA256SUMS beside it", kernel, ok, err)
+	}
+	if dirs := NestedGuestDirs(); len(dirs) != 2 || dirs[0] != filepath.Join(filepath.Dir(user), "guest-nested") {
+		t.Errorf("NestedGuestDirs = %v, want the user install's first", dirs)
+	}
+	t.Setenv("HULL_BOOT_ASSETS", t.TempDir())
+	_, _, ok, err = BundleNestedGuest()
+	if err != nil || ok {
+		t.Errorf("HULL_BOOT_ASSETS set: BundleNestedGuest = %v, %v; want the bundle passed over", ok, err)
+	}
+}
+
 func TestVerifyBundleFile(t *testing.T) {
 	dir := t.TempDir()
 	writeBundleGuest(t, dir, nil)

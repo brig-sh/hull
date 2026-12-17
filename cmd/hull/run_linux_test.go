@@ -79,6 +79,11 @@ func TestRunRefusesBeforeDialling(t *testing.T) {
 		{[]string{"-d", "--net", "shared", "--gateway-sock", "/nonexistent/gw.sock", "--gateway-cidr", "10.87.0.10/24", "busybox"},
 			"no gateway listens for hvi at /nonexistent/gw.sock.qemu"},
 		{[]string{"-d"}, "image reference required"},
+		// Only hvi gives nested virtualization, on x86_64.
+		{[]string{"-d", "--nested-virt", "--hypervisor", "cloud-hypervisor", "busybox"},
+			"nested virtualization (--nested-virt or HULL_NESTED_VIRT=1) needs"},
+		{[]string{"-d", "--nested-virt", "--annotation", ociclient.HypervisorAnnotation + "=firecracker", "busybox"},
+			"nested virtualization (--nested-virt or HULL_NESTED_VIRT=1) needs"},
 	} {
 		app := newApp()
 		app.Writer = &bytes.Buffer{}
@@ -88,6 +93,22 @@ func TestRunRefusesBeforeDialling(t *testing.T) {
 			t.Errorf("run %v: error = %v, want %q", tc.args, err, tc.want)
 		}
 	}
+	// HULL_NESTED_VIRT asks as the flag does, and a value that is not 1 or
+	// 0 is refused.
+	for env, want := range map[string]string{
+		"1":   "nested virtualization (--nested-virt or HULL_NESTED_VIRT=1) needs",
+		"yes": "HULL_NESTED_VIRT must be 1, 0 or unset",
+	} {
+		t.Setenv("HULL_NESTED_VIRT", env)
+		app := newApp()
+		app.Writer = &bytes.Buffer{}
+		err := app.Run(context.Background(), []string{"hull", "--containerd-address", "/nonexistent.sock",
+			"run", "-d", "--hypervisor", "cloud-hypervisor", "busybox"})
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("HULL_NESTED_VIRT=%s: error = %v, want %q", env, err, want)
+		}
+	}
+	t.Setenv("HULL_NESTED_VIRT", "")
 	// A namespace too long for urunc's sockets, before anything is pulled.
 	app := newApp()
 	app.Writer = &bytes.Buffer{}
@@ -211,6 +232,86 @@ func TestGenericBootAssetsFetchNothing(t *testing.T) {
 	_, err = os.Stat(filepath.Join(os.Getenv("HOME"), ".local", "share", "brig", "assets"))
 	if !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the boot asset directory: %v, want nothing fetched into it", err)
+	}
+}
+
+// Nested virtualization is hvi's, on x86_64; a monitor not known yet passes
+// until it is, and every other monitor is refused by name.
+func TestCheckNestedVirt(t *testing.T) {
+	for _, tc := range []struct {
+		monitor, goarch, want string
+	}{
+		{monitor: "hvi", goarch: "amd64"},
+		{monitor: "", goarch: "amd64"},
+		{monitor: "cloud-hypervisor", goarch: "amd64", want: `needs the hvi monitor on Linux (got "cloud-hypervisor")`},
+		{monitor: "qemu", goarch: "amd64", want: `needs the hvi monitor on Linux (got "qemu")`},
+		{monitor: "firecracker", goarch: "amd64", want: `needs the hvi monitor on Linux (got "firecracker")`},
+		{monitor: "hvi", goarch: "arm64", want: "needs an x86_64 host on Linux"},
+		{monitor: "", goarch: "arm64", want: "needs an x86_64 host on Linux"},
+	} {
+		err := checkNestedVirt(tc.monitor, tc.goarch)
+		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+			t.Errorf("checkNestedVirt(%q, %q) = %v, want %q", tc.monitor, tc.goarch, err, tc.want)
+		}
+	}
+}
+
+// A nested run that names no monitor boots on hvi, not on the default
+// cloud-hypervisor; one the run or the image names is kept, for
+// checkNestedVirt to judge.
+func TestDefaultNestedVirtMonitor(t *testing.T) {
+	annotations := map[string]string{}
+	defaultNestedVirtMonitor(annotations, nil)
+	if got := annotations[ociclient.HypervisorAnnotation]; got != "hvi" {
+		t.Errorf("nothing named: monitor %q, want hvi", got)
+	}
+	annotations = map[string]string{ociclient.HypervisorAnnotation: "qemu"}
+	defaultNestedVirtMonitor(annotations, nil)
+	if got := annotations[ociclient.HypervisorAnnotation]; got != "qemu" {
+		t.Errorf("run names qemu: monitor %q, want it kept", got)
+	}
+	annotations = map[string]string{}
+	defaultNestedVirtMonitor(annotations, map[string]string{ociclient.HypervisorAnnotation: "firecracker"})
+	if _, ok := annotations[ociclient.HypervisorAnnotation]; ok {
+		t.Errorf("image names firecracker: annotations %v, want the image's monitor left to it", annotations)
+	}
+}
+
+// A nested run boots the bundle's share/guest-nested pair, or the local build
+// HULL_BOOT_ASSETS names, and never the regular bundle kernel, which has no
+// KVM.
+func TestNestedBootAssets(t *testing.T) {
+	noBundle(t)
+	old := bundleNestedGuest
+	t.Cleanup(func() { bundleNestedGuest = old })
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_DATA_HOME", "")
+	t.Setenv("HULL_BOOT_ASSETS", "")
+
+	bundleNestedGuest = func() (string, string, bool, error) { return "/n/bzImage", "/n/container-initrd", true, nil }
+	kernel, initrd, err := nestedBootAssets()
+	if err != nil || kernel != "/n/bzImage" || initrd != "/n/container-initrd" {
+		t.Errorf("bundle with a nested guest: %q, %q, %v; want its files", kernel, initrd, err)
+	}
+
+	bundleNestedGuest = func() (string, string, bool, error) { return "", "", false, nil }
+	bundleGuest = func() (string, string, bool, error) { return "/g/bzImage", "/g/container-initrd", true, nil }
+	kernel, _, err = nestedBootAssets()
+	if err == nil || !strings.Contains(err.Error(), "guest-nested") {
+		t.Errorf("bundle with no nested guest: %q, %v; want a refusal that names guest-nested, not the regular kernel", kernel, err)
+	}
+
+	local := t.TempDir()
+	t.Setenv("HULL_BOOT_ASSETS", local)
+	for _, name := range []string{bootassets.KernelName(), bootassets.InitrdName} {
+		err = os.WriteFile(filepath.Join(local, name), []byte(name), 0o644)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	kernel, _, err = nestedBootAssets()
+	if err != nil || kernel != filepath.Join(local, bootassets.KernelName()) {
+		t.Errorf("HULL_BOOT_ASSETS: %q, %v; want the kernel in %s", kernel, err, local)
 	}
 }
 

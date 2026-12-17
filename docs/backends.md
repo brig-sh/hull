@@ -151,6 +151,15 @@ a caller such as brig asks for it: brig hands hull its environment. The
 boot-assets kernel has KVM built in. KVM in the guest runs nVHE, and
 `/dev/kvm` is root-only.
 
+On Linux the same flag works on `hvi` only, on x86_64. `hvi` hands the guest
+the CPUID KVM supports, SVM or VMX included, so hull sets no urunc annotation
+for it, and a nested run that names no monitor boots on `hvi`. A plain image
+boots the kernel and initrd in the bundle's `share/guest-nested`, checked
+against the `SHA256SUMS` there as `share/guest` is, since the ordinary guest
+kernel has no KVM; there is no fallback to it. `HULL_BOOT_ASSETS` and explicit
+`bootKernel`/`bootInitrd` annotations still win. hull refuses every other
+monitor, `cloud-hypervisor` included, before the pull when the run names it.
+
 **Rosetta.** `--rosetta` runs an amd64 **userspace** under Apple's translator.
 The guest kernel stays arm64. There is no x86 kernel here. `vz-runner` exposes
 the translator as an extra virtiofs device tagged `rosetta`, which the guest

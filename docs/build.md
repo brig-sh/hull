@@ -769,6 +769,12 @@ ways:
   overrides both, as brig passes them. A relative path, in
   `HULL_BOOT_ASSETS` or `--annotation`, is taken from the current
   directory.
+- A run with `--nested-virt` (or `HULL_NESTED_VIRT=1`) boots on `hvi`, on
+  x86_64 only, and its plain image takes the pair in the bundle's
+  `share/guest-nested` instead, whose kernel is built with KVM. The bundle
+  ships no such pair: a host that has one puts it there beside a
+  `SHA256SUMS`. It never falls back to `share/guest`. See
+  [backends.md](backends.md).
 - Whichever way a run arrives at its kernel and initrd, they are checked
   before it boots, and half a pair is refused, as on macOS. A file in a
   directory with a `SHA256SUMS`, as the bundle's are, must match it, wherever
