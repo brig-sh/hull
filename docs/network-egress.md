@@ -198,11 +198,13 @@ connection opened under a relaxation does not outlive it. Addresses pinned
 from an answer, or resolved for a host rule, carry over only when the policy
 now in force would have pinned or resolved them itself.
 
-A refusal is a 4xx with a one-line reason: 409 from a gateway started without
-`--egress-default`, which has nothing to go back to, and 400 for a body that
+A refusal is a 4xx with a one-line reason: 409 for a `PUT` to a gateway started
+without `--egress-default`, which has nothing to go back to, and 400 for a body that
 does not parse, a field it does not know, a default other than `allow` or
 `deny`, a rule the gateway would refuse at start, or an `until` that is not in
-the future or is more than 24 hours ahead. A gateway without this answers 404.
+the future or is more than 24 hours ahead. A `DELETE` to a gateway started
+without `--egress-default` answers 200, as there is nothing to go back from. A
+gateway without this answers 404.
 
 ## What this does not cover
 
