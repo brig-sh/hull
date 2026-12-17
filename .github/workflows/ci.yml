@@ -535,6 +535,15 @@ jobs:
         working-directory: vz-runner
         run: swift build
 
+      # vz-runner confines itself with a Seatbelt profile once the VM runs.
+      # sandbox_init(3) is deprecated and the profile has to be re-proven on
+      # every macOS release, so this enters it and probes it: what a
+      # checkpoint needs must work, and file, exec and network escapes must
+      # be denied. It needs no entitlement and no VM.
+      - name: vz-runner Seatbelt selftest
+        working-directory: vz-runner
+        run: .build/debug/vz-runner --sandbox-selftest
+
       # -count=1 bypasses the test cache: without it, go test can replay a
       # previous result instead of actually executing the suite, which is
       # the mechanism behind run 34210128598 reporting cached unit results.

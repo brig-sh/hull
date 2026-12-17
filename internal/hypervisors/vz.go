@@ -133,6 +133,13 @@ func (v *VzDarwin) BuildExecCmd(args ExecArgs) ([]string, error) {
 		cmdArgs = append(cmdArgs, "--agent-sock", args.AgentSockPath)
 	}
 
+	// The instance this VM serves, as hvi gets it: vz-runner names it in its
+	// log, and it is on the runner's argv for anything matching processes to
+	// instances.
+	if args.ContainerID != "" {
+		cmdArgs = append(cmdArgs, "--sandbox-id", args.ContainerID)
+	}
+
 	// Graphics window: vz-runner attaches a VZVirtioGraphicsDevice and hosts
 	// the VM in an NSWindow. Only Vz has it; the QEMU darwin builder never
 	// emits these flags.

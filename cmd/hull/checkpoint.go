@@ -383,6 +383,10 @@ func restoreInstance(ctx context.Context, cmd *cli.Command) error {
 		cmdArgs = append(cmdArgs, "--restore")
 	}
 
+	if err := requireNamedNetwork(instanceID, cmdArgs); err != nil {
+		return err
+	}
+
 	// The gateway datagram socket is an inherited fd; it does not survive the
 	// original process, so gateway instances must re-join.
 	var gatewayFiles []*os.File
@@ -453,3 +457,17 @@ func requireBlockRootfs(cmdLine []string) error {
 
 // vzRunnerProcess reports whether pid's argv looks like vz-runner, guarding
 // checkpoint/restore against pid reuse and non-Vz backends.
+
+// requireNamedNetwork refuses to restore a checkpoint whose runner command
+// line names neither the gateway (--net-fd) nor no network (--no-net). Those
+// were taken while vz-runner still attached Apple NAT: the runner refuses
+// that now, and the guest's state holds a NAT lease no gateway would honor,
+// so the restore says why instead of letting the runner fail on its own.
+func requireNamedNetwork(instanceID string, cmdLine []string) error {
+	if slices.Contains(cmdLine, "--net-fd") || slices.Contains(cmdLine, "--no-net") {
+		return nil
+	}
+	return fmt.Errorf("the checkpoint for %s ran on Apple NAT, which vz no longer attaches: "+
+		"vz guests are networked only through the gateway. Run the instance again with "+
+		"--gateway-sock, or with --net none", instanceID)
+}

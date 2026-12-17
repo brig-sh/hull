@@ -165,19 +165,41 @@ hull run --hypervisor hvi --net shared \
 Or use `hull compose`, which starts a gateway per project. See
 [networking.md](networking.md).
 
+### `--net shared cannot work on the vz hypervisor without the network gateway`
+
+`vz-runner` no longer attaches Apple NAT. vz guests are networked only through
+the gateway, which applies the egress policy, and NAT would bypass it. The
+default `--net none` is unaffected, and so is `hull compose`, which starts a
+gateway per project.
+
+Use the gateway the same way as on `hvi`:
+
+```bash
+hull network-gateway --socket /tmp/gw.sock &
+hull run --hypervisor vz --net shared \
+  --gateway-sock /tmp/gw.sock --gateway-cidr 10.87.0.10/24 IMAGE
+```
+
+Or drop `--net shared` if the guest needs no network.
+
+### `the checkpoint for <id> ran on Apple NAT, which vz no longer attaches`
+
+`hull restore` refuses a checkpoint taken while the instance ran on Apple NAT.
+Its runner command line names neither the gateway nor no network, and the
+guest state holds a NAT lease no gateway would honor. Run the instance again
+with `--gateway-sock`, or with `--net none`, and checkpoint that.
+
 ### `cannot create vmnet interface: general failure`
 
 QEMU only. The `vmnet` framework requires the caller to be **root** or to hold
 `com.apple.vm.networking`. Options, best first:
 
-1. **Use `vz`.** `--hypervisor vz --net shared` gives NAT with only the
-   virtualization entitlement, no root, and measurably more throughput.
-2. **Use the gateway.** `--gateway-sock` needs no entitlement and no root, and
+1. **Use the gateway.** `--gateway-sock` needs no entitlement and no root, and
    works on every backend.
-3. **[socket_vmnet](https://github.com/lima-vm/socket_vmnet).** A small root
+2. **[socket_vmnet](https://github.com/lima-vm/socket_vmnet).** A small root
    launchd daemon owns the interface and hands unprivileged QEMU a socket.
-4. **Run QEMU as root.** vmnet shared mode is allowed for root.
-5. Sign QEMU with `com.apple.vm.networking`. This needs Apple to grant your
+3. **Run QEMU as root.** vmnet shared mode is allowed for root.
+4. Sign QEMU with `com.apple.vm.networking`. This needs Apple to grant your
    team the managed entitlement plus a provisioning profile. A plain Apple
    Development certificate cannot do it.
 
