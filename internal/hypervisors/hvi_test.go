@@ -15,6 +15,9 @@
 package hypervisors
 
 import (
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -357,4 +360,62 @@ func diskArgs(argv []string) []string {
 		}
 	}
 	return out
+}
+
+// --nested-virt goes to hvi boot only when the run asks for it.
+func TestHviDarwinNestedVirt(t *testing.T) {
+	hvi := NewHviDarwin("/opt/hvi")
+	args := ExecArgs{KernelPath: "/host/Image"}
+	argv, err := hvi.BuildExecCmd(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(argv, "--nested-virt") {
+		t.Errorf("an ordinary boot asked for EL2: %v", argv)
+	}
+	args.NestedVirt = true
+	if argv, err = hvi.BuildExecCmd(args); err != nil || !slices.Contains(argv, "--nested-virt") {
+		t.Errorf("a nested boot has no --nested-virt: %v %v", argv, err)
+	}
+}
+
+// fakeHvi writes an hvi whose `caps --json` prints out, and that fails any
+// other subcommand as an hvi with no caps does.
+func fakeHvi(t *testing.T, out string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "hvi")
+	script := "#!/bin/sh\n" +
+		"if [ \"$1 $2\" = \"caps --json\" ]; then printf '%s' '" + out + "'; exit 0; fi\n" +
+		"echo \"error: unknown subcommand $1\" >&2; exit 2\n"
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// hvi caps --json decides, and an hvi that predates it, or says nothing of
+// nested virtualization, cannot nest.
+func TestHviNestedVirt(t *testing.T) {
+	yes := fakeHvi(t, `{"schemaVersion":1,"nestedVirt":{"supported":true,"detail":"Hypervisor.framework reports EL2"}}`)
+	if ok, detail := HviNestedVirt(yes); !ok || detail != "Hypervisor.framework reports EL2" {
+		t.Errorf("supported: %v %q", ok, detail)
+	}
+	no := fakeHvi(t, `{"schemaVersion":1,"nestedVirt":{"supported":false,"detail":"this Mac has no EL2"}}`)
+	if ok, detail := HviNestedVirt(no); ok || detail != "this Mac has no EL2" {
+		t.Errorf("unsupported: %v %q", ok, detail)
+	}
+	silent := fakeHvi(t, `{"schemaVersion":1}`)
+	if ok, detail := HviNestedVirt(silent); ok || !strings.Contains(detail, "says nothing of nested") {
+		t.Errorf("no nestedVirt key: %v %q", ok, detail)
+	}
+	old := filepath.Join(t.TempDir(), "hvi")
+	if err := os.WriteFile(old, []byte("#!/bin/sh\necho \"error: unknown subcommand $1\" >&2\nexit 2\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if ok, detail := HviNestedVirt(old); ok || !strings.Contains(detail, "unknown subcommand caps") {
+		t.Errorf("an hvi with no caps: %v %q", ok, detail)
+	}
+	if ok, _ := HviNestedVirt(filepath.Join(t.TempDir(), "missing")); ok {
+		t.Error("a missing hvi nests")
+	}
 }

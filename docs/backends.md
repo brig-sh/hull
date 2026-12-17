@@ -53,6 +53,7 @@ Start with `vz`. Move to another backend only for a reason on this list.
 | Checkpoint and restore | yes, with a block rootfs | **no** | **no** |
 | `--gui`, `--gui-title` | yes | no | no |
 | `--rosetta` | yes | no | no |
+| `--nested-virt` | yes, macOS 15 and an M3 or later | when `hvi caps --json` reports it | **refused** |
 | VMM confinement | `(deny default)` Seatbelt profile, except `--gui` runs | `(deny default)` Seatbelt profile | none from hull |
 
 Read the gaps as gaps. Three backends existing does not make them
@@ -135,6 +136,29 @@ binding a new Unix socket denied.
 hull passes `--sandbox-id <instance name>` to `vz-runner`, as it does to `hvi`.
 `vz-runner` logs it as `VZRunner: sandbox <id>` and it stays on the runner's
 argv. `vz-runner` has no ledger, so that is the only place it appears.
+
+**Nested virtualization.** `--nested-virt`, or `HULL_NESTED_VIRT=1` in the
+environment, gives the guest EL2, so a guest kernel built with KVM has
+`/dev/kvm` and can run VMs of its own. It needs macOS 15 and an M3 or later,
+on `vz` or `hvi`, and hull refuses it on `qemu`. On `vz` hull passes
+`--nested-virt` to `vz-runner`, which refuses a host without it before the VM
+exists. On `hvi` hull first asks `hvi caps --json`, and passes
+`--nested-virt` to `hvi boot` only when `nestedVirt.supported` is true. An
+`hvi` that says no, has no `caps`, or says nothing of `nestedVirt` is refused
+before the boot assets are fetched, with its reason and the two ways past it:
+an `hvi` with nested virtualization, or `--hypervisor vz`. The variable is how
+a caller such as brig asks for it: brig hands hull its environment. The
+boot-assets kernel has KVM built in. KVM in the guest runs nVHE, and
+`/dev/kvm` is root-only.
+
+On Linux the same flag works on `hvi` only, on x86_64. `hvi` hands the guest
+the CPUID KVM supports, SVM or VMX included, so hull sets no urunc annotation
+for it, and a nested run that names no monitor boots on `hvi`. A plain image
+boots the kernel and initrd in the bundle's `share/guest-nested`, checked
+against the `SHA256SUMS` there as `share/guest` is, since the ordinary guest
+kernel has no KVM; there is no fallback to it. `HULL_BOOT_ASSETS` and explicit
+`bootKernel`/`bootInitrd` annotations still win. hull refuses every other
+monitor, `cloud-hypervisor` included, before the pull when the run names it.
 
 **Rosetta.** `--rosetta` runs an amd64 **userspace** under Apple's translator.
 The guest kernel stays arm64. There is no x86 kernel here. `vz-runner` exposes

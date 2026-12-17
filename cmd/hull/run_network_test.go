@@ -162,3 +162,54 @@ func TestRequireNamedNetwork(t *testing.T) {
 		}
 	}
 }
+
+// --nested-virt and HULL_NESTED_VIRT=1 ask for EL2 on vz and hvi, and only
+// there; anything else in the variable is refused rather than read as off.
+func TestWantNestedVirt(t *testing.T) {
+	tests := []struct {
+		name    string
+		flag    bool
+		env     string
+		vmm     hypervisors.VmmType
+		want    bool
+		wantErr bool
+	}{
+		{name: "off", vmm: hypervisors.VzVmm},
+		{name: "flag on vz", flag: true, vmm: hypervisors.VzVmm, want: true},
+		{name: "env on vz", env: "1", vmm: hypervisors.VzVmm, want: true},
+		{name: "env 0 is off", env: "0", vmm: hypervisors.VzVmm},
+		{name: "flag on hvi", flag: true, vmm: hypervisors.HviVmm, want: true},
+		{name: "env on hvi", env: "1", vmm: hypervisors.HviVmm, want: true},
+		{name: "env on qemu", env: "1", vmm: hypervisors.QemuVmm, wantErr: true},
+		{name: "flag on qemu", flag: true, vmm: hypervisors.QemuVmm, wantErr: true},
+		{name: "env garbage", env: "yes", vmm: hypervisors.VzVmm, wantErr: true},
+		{name: "env unset on hvi", vmm: hypervisors.HviVmm},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := wantNestedVirt(tc.flag, tc.env, tc.vmm)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("err = %v, wantErr %v", err, tc.wantErr)
+			}
+			if got != tc.want {
+				t.Fatalf("got %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// An hvi that cannot give the guest EL2 is refused before the boot, with
+// its reason and both ways past it; one that can passes.
+func TestCheckHviNestedVirt(t *testing.T) {
+	yes := func(string) (bool, string) { return true, "Hypervisor.framework reports EL2" }
+	if err := checkHviNestedVirt("/opt/hvi", yes); err != nil {
+		t.Errorf("an hvi that nests was refused: %v", err)
+	}
+	no := func(string) (bool, string) { return false, "hvi caps --json says nothing of nested virtualization" }
+	err := checkHviNestedVirt("/opt/hvi", no)
+	for _, want := range []string{"/opt/hvi cannot", "says nothing of nested", "an hvi with nested virtualization", "--hypervisor vz"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("refusal %v does not say %q", err, want)
+		}
+	}
+}

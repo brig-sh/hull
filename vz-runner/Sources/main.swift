@@ -316,6 +316,7 @@ struct VMConfig {
     var gui = false                 // show the guest display in a native macOS window
     var guiTitle = "urunc"          // window title in --gui mode
     var rosetta = false             // share the Rosetta translator so the arm64 guest kernel can run amd64 userspace
+    var nestedVirt = false          // give the guest EL2 so its kernel can run KVM (macOS 15+, M3 or later)
     var sandboxID = ""              // the hull instance this VM serves; named in the log, as hvi's --sandbox-id
     var noSandbox = false           // skip the Seatbelt profile; for debugging the profile only
     // realPaths maps the rootfs and each writable --disk to its canonical
@@ -408,6 +409,8 @@ struct VMConfig {
                 if i < args.count { config.guiTitle = args[i] }
             case "--rosetta":
                 config.rosetta = true
+            case "--nested-virt":
+                config.nestedVirt = true
             case "--sandbox-id":
                 i += 1
                 if i < args.count { config.sandboxID = args[i] }
@@ -1037,6 +1040,14 @@ class VZManager: NSObject, VZVirtualMachineDelegate {
                 try? platform.machineIdentifier.dataRepresentation.write(
                     to: URL(fileURLWithPath: config.machineIDPath))
             }
+        }
+        if config.nestedVirt {
+            guard #available(macOS 15.0, *), VZGenericPlatformConfiguration.isNestedVirtualizationSupported else {
+                throw NSError(domain: "VZRunner", code: 1, userInfo: [NSLocalizedDescriptionKey:
+                    "--nested-virt: this host does not support nested virtualization (needs macOS 15 and an M3 or later)"])
+            }
+            platform.isNestedVirtualizationEnabled = true
+            print("VZRunner: nested virtualization enabled (guest gets EL2)", to: &standardError)
         }
         vmConfig.platform = platform
 
@@ -1832,7 +1843,7 @@ struct VzRunner {
         }
 
         guard let config = VMConfig.parse(args) else {
-            print("Usage: vz-runner --kernel <path> [--initrd <path>] [--rootfs <path>] [--disk <path>]... [--disk-ro <path>]... [--cmdline <string>] [--mem MB] [--cpus N] [--efi] [--share <path> <tag>] [--mac <address>] [--net-fd <n>] [--stop-grace <s>] [--qmp socket] [--state-dir <dir>] [--restore] [--gui] [--gui-title <str>] [--rosetta] [--sandbox-id <id>] [--no-sandbox]; one of --net-fd or --no-net is required", to: &standardError)
+            print("Usage: vz-runner --kernel <path> [--initrd <path>] [--rootfs <path>] [--disk <path>]... [--disk-ro <path>]... [--cmdline <string>] [--mem MB] [--cpus N] [--efi] [--share <path> <tag>] [--mac <address>] [--net-fd <n>] [--stop-grace <s>] [--qmp socket] [--state-dir <dir>] [--restore] [--gui] [--gui-title <str>] [--rosetta] [--nested-virt] [--sandbox-id <id>] [--no-sandbox]; one of --net-fd or --no-net is required", to: &standardError)
             exit(1)
         }
 

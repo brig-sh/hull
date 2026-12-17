@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -74,6 +75,12 @@ func runCommand() *cli.Command {
 				Usage: "urunc monitor to boot with, such as 'cloud-hypervisor' (default: from the image, else cloud-hypervisor for a plain image)",
 			},
 			annotationFlag(),
+			&cli.BoolFlag{
+				Name: "nested-virt",
+				Usage: "give the guest the host's SVM or VMX so its kernel can run KVM (hvi on x86_64 only, and the " +
+					"monitor when none is named); a generic boot takes the bundle's share/guest-nested kernel. " +
+					"HULL_NESTED_VIRT=1 sets it too",
+			},
 			&cli.BoolFlag{
 				Name:  "no-boot-assets",
 				Usage: "do not boot a generic kernel and initrd: the image or --annotation must name a whole unikernel",
@@ -139,6 +146,16 @@ func runInstance(ctx context.Context, cmd *cli.Command) error {
 	named := hypervisor
 	if named == "" {
 		named = annotations[ociclient.HypervisorAnnotation]
+	}
+	nested, err := nestedVirtRequested(cmd.Bool("nested-virt"), os.Getenv("HULL_NESTED_VIRT"))
+	if err != nil {
+		return err
+	}
+	if nested {
+		err = checkNestedVirt(named, runtime.GOARCH)
+		if err != nil {
+			return err
+		}
 	}
 	if onGateway && named != "" {
 		err = checkGatewayMonitor(named)
@@ -219,9 +236,22 @@ func runInstance(ctx context.Context, cmd *cli.Command) error {
 	if onGateway {
 		defaultGatewayMonitor(annotations, image.Urunc)
 	}
-	backend, err := planBoot(annotations, image.Urunc, cmd.Bool("no-boot-assets"), genericBootAssets)
+	generic := genericBootAssets
+	if nested {
+		defaultNestedVirtMonitor(annotations, image.Urunc)
+		generic = nestedBootAssets
+	}
+	backend, err := planBoot(annotations, image.Urunc, cmd.Bool("no-boot-assets"), generic)
 	if err != nil {
 		return err
+	}
+	if nested {
+		// The image may name the monitor too, so this is checked again now
+		// that it is known.
+		err = checkNestedVirt(backend, runtime.GOARCH)
+		if err != nil {
+			return err
+		}
 	}
 	// The image or --annotation may name the monitor too.
 	if backend != "" {
@@ -450,6 +480,64 @@ func genericBootAssets() (kernel, initrd string, err error) {
 		"directory that holds them, or pass their paths with --annotation %s=<path> and "+
 		"--annotation %s=<path>",
 		bootassets.KernelName(), bootassets.InitrdName,
+		ociclient.BootKernelAnnotation, ociclient.BootInitrdAnnotation)
+}
+
+// nestedVirtMonitor is the one monitor a guest has virtualization of its
+// own on, on x86_64: hvi hands the guest the CPUID KVM supports, SVM or VMX
+// included, so a nested run on it needs no urunc annotation, only a guest
+// kernel built with KVM. The others, as hull asks urunc to start them, hide
+// it from the guest.
+const nestedVirtMonitor = "hvi"
+
+// defaultNestedVirtMonitor boots a nested run on hvi when neither the run
+// nor the image names a monitor, rather than on defaultHypervisor, which
+// checkNestedVirt would refuse.
+func defaultNestedVirtMonitor(annotations, image map[string]string) {
+	if containerd.UruncAnnotations(annotations, image)[ociclient.HypervisorAnnotation] == "" {
+		annotations[ociclient.HypervisorAnnotation] = nestedVirtMonitor
+	}
+}
+
+// checkNestedVirt refuses nested virtualization where the guest would not
+// get it: on any monitor but hvi, and on any architecture but x86_64. urunc
+// would boot such a guest without complaint, and it would have no
+// /dev/kvm, which is the failure nobody would look for. An empty monitor is
+// one not known yet, and passes.
+func checkNestedVirt(monitor, goarch string) error {
+	if goarch != "amd64" {
+		return fmt.Errorf("nested virtualization (--nested-virt or HULL_NESTED_VIRT=1) needs an x86_64 host on Linux, "+
+			"where %s offers it (this host is %s)", nestedVirtMonitor, goarch)
+	}
+	if monitor != "" && monitor != nestedVirtMonitor {
+		return fmt.Errorf("nested virtualization (--nested-virt or HULL_NESTED_VIRT=1) needs the %s monitor on Linux "+
+			"(got %q): hull gives the guest the host's SVM or VMX on %s only. Pass --hypervisor %s, or drop --nested-virt",
+			nestedVirtMonitor, monitor, nestedVirtMonitor, nestedVirtMonitor)
+	}
+	return nil
+}
+
+// bundleNestedGuest finds the runtime bundle's nested guest files. A
+// variable, so tests can stand in for a host with or without them.
+var bundleNestedGuest = bootassets.BundleNestedGuest
+
+// nestedBootAssets is genericBootAssets for a run with nested
+// virtualization: the kernel and initrd in the bundle's share/guest-nested,
+// or the local build HULL_BOOT_ASSETS names. It does not fall back to the
+// bundle's regular kernel, which is built without KVM: the guest would boot
+// with no /dev/kvm and nothing would say why.
+func nestedBootAssets() (kernel, initrd string, err error) {
+	kernel, initrd, ok, err := bundleNestedGuest()
+	if err != nil || ok {
+		return kernel, initrd, err
+	}
+	if os.Getenv("HULL_BOOT_ASSETS") != "" {
+		return bootassets.Check("")
+	}
+	return "", "", fmt.Errorf("nested virtualization boots a guest kernel built with KVM, and no runtime bundle has one: "+
+		"put %s, %s and a SHA256SUMS listing both in %s, point HULL_BOOT_ASSETS at a directory that holds them, "+
+		"or pass their paths with --annotation %s=<path> and --annotation %s=<path>",
+		bootassets.KernelName(), bootassets.InitrdName, bootassets.NestedGuestDirs()[0],
 		ociclient.BootKernelAnnotation, ociclient.BootInitrdAnnotation)
 }
 

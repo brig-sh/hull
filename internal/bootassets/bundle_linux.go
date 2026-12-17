@@ -56,12 +56,21 @@ func BundleDirs() []string {
 	return append(dirs, systemBundle)
 }
 
-// bundleGuestDirs returns where the bundles BundleDirs names keep their
-// guest kernel and initrd, in the same order.
-func bundleGuestDirs() []string {
+// The directories under a bundle's share/ that hold a guest kernel and
+// initrd: the one every run boots, and the one a nested run boots, whose
+// kernel is built with KVM. The bundle ships no nested kernel; a host that
+// has one puts it there, beside an initrd and a SHA256SUMS listing both.
+const (
+	guestDir       = "guest"
+	nestedGuestDir = "guest-nested"
+)
+
+// bundleGuestDirs returns where the bundles BundleDirs names keep the guest
+// kernel and initrd of sub, in the same order.
+func bundleGuestDirs(sub string) []string {
 	dirs := BundleDirs()
 	for i, dir := range dirs {
-		dirs[i] = filepath.Join(dir, "share", "guest")
+		dirs[i] = filepath.Join(dir, "share", sub)
 	}
 	return dirs
 }
@@ -77,10 +86,29 @@ func bundleGuestDirs() []string {
 //
 // HULL_BOOT_ASSETS still wins: it names a local build to boot instead.
 func BundleGuest() (kernel, initrd string, ok bool, err error) {
+	return bundleGuestIn(guestDir)
+}
+
+// BundleNestedGuest is BundleGuest for a run with nested virtualization: the
+// kernel and initrd in the bundle's share/guest-nested, which a host adds
+// with a kernel that has KVM. The regular guest kernel has none, so a guest
+// booted on it with nested virtualization would have no /dev/kvm. Like the
+// regular pair, it is checked against the SHA256SUMS beside it by
+// VerifyBundleFile.
+func BundleNestedGuest() (kernel, initrd string, ok bool, err error) {
+	return bundleGuestIn(nestedGuestDir)
+}
+
+// NestedGuestDirs returns where BundleNestedGuest looks, in its order.
+func NestedGuestDirs() []string {
+	return bundleGuestDirs(nestedGuestDir)
+}
+
+func bundleGuestIn(sub string) (kernel, initrd string, ok bool, err error) {
 	if os.Getenv("HULL_BOOT_ASSETS") != "" {
 		return "", "", false, nil
 	}
-	for _, dir := range bundleGuestDirs() {
+	for _, dir := range bundleGuestDirs(sub) {
 		_, err := os.Stat(filepath.Join(dir, bundleSums))
 		if errors.Is(err, os.ErrNotExist) {
 			continue
