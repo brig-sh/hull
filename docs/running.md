@@ -71,9 +71,12 @@ The image entrypoint is kept when that entrypoint is `urunit`.
 ## A long-running instance
 
 ```bash
-ID=$(hull run -d --hypervisor vz --net shared ubuntu:latest sleep 600)
+ID=$(hull run -d --hypervisor vz --net shared ubuntu:latest tail -f /dev/null)
 echo "$ID"
 ```
+
+The command keeps the instance up: `tail -f /dev/null` waits and prints nothing.
+The instance stops when the command ends.
 
 `-d` detaches and prints the instance id. Use it for anything you want to
 inspect or exec into.
@@ -87,9 +90,12 @@ inspect or exec into.
 hull ps
 ```
 
-Columns are ID, STATUS, EXIT, PID, IP and CREATED. `hull ps` reconciles as it
-prints: a record marked running whose process is gone is rewritten to stopped.
-There is no JSON mode.
+Columns are ID, STATUS, EXIT, PID, IP, CREATED and ISOLATION. ISOLATION is
+`microvm` or `process`. `hull ps` reconciles as it prints: a record marked
+running whose process is gone is rewritten to stopped. There is no JSON mode.
+
+A process instance runs the image as a host process instead of a VM. See
+[process-isolation.md](process-isolation.md) before you choose it.
 
 ```bash
 hull inspect "$ID"        # always JSON

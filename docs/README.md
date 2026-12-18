@@ -18,6 +18,7 @@ have never run hull.
 | Page | What it covers |
 |---|---|
 | [backends.md](backends.md) | The `vz`, `hvi` and `qemu` backends compared, with host requirements and real gaps |
+| [process-isolation.md](process-isolation.md) | Running an image as a host process instead of a VM, with the shared-kernel boundary stated plainly |
 | [storage.md](storage.md) | The store, what survives stop and remove, shared host directories, named volumes |
 | [networking.md](networking.md) | Backend-native networking, the user-mode gateway, DNS, port forwards |
 | [network-egress.md](network-egress.md) | Restricting what a guest may reach, and what the filter does not cover |

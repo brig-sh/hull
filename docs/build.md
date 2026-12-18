@@ -103,6 +103,11 @@ make                        # dist/hull_linux_<host arch>
 make linux LINUX_ARCH=amd64 # cross-build for another architecture
 ```
 
+hull's init for a process instance is this binary, bind-mounted into images of
+any userland. A native Linux hull serves as that init only when it is static,
+so it needs `CGO_ENABLED=0`. `make linux` sets it. A `go build` with cgo enabled
+links the host's C library, and such a binary fails in an image that lacks it.
+
 On Linux, hull is a containerd client, and images live in containerd.
 `hull pull` fetches them, `hull images` lists them and `hull rmi` removes
 them, with the same output as on macOS. All three need a running containerd, which hull does not install or
@@ -466,7 +471,10 @@ these differences:
   `ctr ... task delete --exec-id <exec-id> <container-id>` deletes it instead.
 
 `hull run` boots an image as a VM through urunc, as the containerd runtime
-`io.containerd.urunc.v2`. It needs urunc's shim installed where the daemon
+`io.containerd.urunc.v2`, unless `--isolation process` is given. A process
+instance runs under runc and needs nothing of urunc; see
+[Process isolation on Linux](#process-isolation-on-linux). A microVM run needs
+urunc's shim installed where the daemon
 finds it, and a monitor urunc is configured for; the brig-standalone-linux
 bundle provides both, and hull is tested against its v0.1.0-rc17. A plain
 image also needs a urunc that can boot an unmodified container image, as
@@ -859,6 +867,59 @@ ways:
 `make test` runs on Linux too. The `internal/` and `pkg/` packages build and
 test natively. Of `cmd/hull`, only the files with no darwin dependency compile
 there; the rest carry `//go:build darwin`.
+
+### Process isolation on Linux
+
+`hull run --isolation process` runs the image as a containerd container under
+`io.containerd.runc.v2`, with runc and no urunc. The container shares the
+host kernel. [process-isolation.md](process-isolation.md) states what that
+means.
+
+hull skips the boot assets, the urunc annotations and labels, the block
+rootfs and the check that a urunc monitor is configured. It applies
+containerd's default seccomp profile, `no_new_privs` and masked paths. It
+applies the `hull-default` AppArmor profile only when the host enforces
+AppArmor and hull runs as root. An unprivileged run has no AppArmor profile.
+By default the process runs in a user namespace of its own, when the host can
+map one. See [process-isolation.md](process-isolation.md#user-namespace).
+
+In a user namespace the process runs as the image's user, root included:
+container root is the first id of your subordinate range, not root on the
+host, and gets a short capability set that acts only on what the namespace
+owns (`CAP_CHOWN`, `CAP_DAC_OVERRIDE`, `CAP_FOWNER`, `CAP_FSETID`, `CAP_KILL`,
+`CAP_NET_BIND_SERVICE`, `CAP_SETFCAP`, `CAP_SETGID` and `CAP_SETUID`). A
+`--shared-dir` is a non-recursive, id-mapped bind there, so the mounts below
+its source are not part of it, and `hull exec --user 0` is allowed.
+
+Without one, the process runs as the user the image names, when that is not
+root, and otherwise as you: under `sudo`, as the user from `SUDO_UID` and
+`SUDO_GID`. A process that is not root has no capabilities. Root's hull
+outside `sudo` runs such an image as root, with containerd's default
+capability set. `--shared-dir` is then a recursive bind, and a `:ro` one is
+read-only with the mounts below it. A process that would run as root on the
+host takes no share, since it could write the host's files through it, and
+`hull exec --user 0` is refused in an instance that has one. See
+[process-isolation.md](process-isolation.md#volumes).
+
+A Linux run refuses `--hypervisor`, `--no-boot-assets`, and any `--annotation`
+under `com.urunc.unikernel.`. `--exec-host` runs a host binary inside the image,
+from a read-only bind of the binary alone at its real path, so nothing else of
+its directory is in the container. `--exec-host-dir DIR` binds `DIR`, which
+must hold the binary, instead, for a binary that loads libraries or files
+from beside it (see
+[process-isolation.md](process-isolation.md#--exec-host-on-linux)).
+
+The container runs under the cgroup limits of `--mem` and `--cpus`, given or
+not, so their defaults (512 MiB, one CPU) apply to a plain run, and under a
+pids limit of 4096.
+
+Joining a gateway with `--gateway-sock` and `--gateway-cidr` creates a tap
+device and moves it into the container's network namespace. Creating it needs
+`CAP_NET_ADMIN`. Run hull and the gateway's daemon as root to join a
+process instance to a gateway. Without that the run fails with an error that
+says so. The tap's descriptor, which the gateway holds, is opened in the
+host's namespace, so it does not keep the container's namespace alive once
+the container is gone.
 
 ## Sibling discovery, and what it means for PATH
 

@@ -106,6 +106,10 @@ replaces it). `env_file:` feeds the guest environment, with `environment:`
 winning on collisions. Three urunc-specific extensions,
 `x-` prefixed so the file stays Compose-valid, tune the VM:
 
+- `x-isolation` -- read as the isolation mode for that service. Only
+ `microvm` is accepted, or leaving it out. `x-isolation: process` is refused
+ with an error, because `hull compose` runs every service in a microVM. See
+ [process-isolation.md](process-isolation.md).
 - `x-hypervisor` -- the backend for that service. **Defaults to `vz` when
  unset** (the backend is forced to `vz`, not read from the image annotation).
  Six values are accepted: `vz`, `qemu`, `hvi`, and the aliases `qemu-hvf`
@@ -368,7 +372,7 @@ services:
     image: ubuntu:latest
     x-hypervisor: vz
     mem_limit: 512m
-    command: ["/bin/sh", "-c", "echo greeter listening; sleep 3600"]
+    command: ["/bin/sh", "-c", "echo greeter listening; exec tail -f /dev/null"]
     volumes:
       - shared-data:/data
 

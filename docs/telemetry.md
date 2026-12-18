@@ -135,7 +135,7 @@ Emitted when a VMM launch is attempted.
 
 | field | example | notes |
 |---|---|---|
-| `backend` | `qemu` / `vz` / `hvi` | the VMM backend used |
+| `backend` | `qemu` / `vz` / `hvi` / `process` | the VMM backend used. `process` for a `--isolation process` run, which has no VMM |
 | `backend_source` | `default` | `flag`, `annotation` or `default` |
 | `boot` | `ok` / `fail` | whether the VMM process started |
 
@@ -146,7 +146,7 @@ by `stop` for a detached VM.
 
 | field | example | notes |
 |---|---|---|
-| `backend` | `vz` | |
+| `backend` | `vz` / `process` | `process` for a `--isolation process` run, the same word the start event carries |
 | `duration_s` | `312` | instance lifetime in seconds |
 
 ### `metrics` events

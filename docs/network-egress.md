@@ -63,7 +63,34 @@ hull network-gateway --socket ... \
 Link-local `169.254.0.0/16` needs no rule, and a rule for it does nothing.
 The forwarder short-circuits that range before the policy is consulted, with a
 reset for TCP and a drop for UDP. An allow rule for it can never take effect
-and a deny rule for it changes nothing.
+and a deny rule for it changes nothing. The gateway's own address is treated
+the same way. A proxy member, below, refuses both whatever the policy says,
+as the forwarder does.
+
+The gateway dials from the host, so an address the host takes as its own
+reaches every service the host binds to it or to a wildcard address. These
+are a loopback address (`127.0.0.0/8`), the unspecified address `0.0.0.0`, a
+multicast address (`224.0.0.0/4`), and every address of the host's own
+interfaces. The forwarder refuses each of them, with a reset for TCP and a
+drop for UDP, unless a `cidr=` allow rule with a prefix longer than `/0`
+contains it. `--egress-default allow`, `cidr=0.0.0.0/0`, a `host=` rule and a
+gateway with no policy at all do not open it. A deny rule that matches it
+wins over the allow.
+
+Most of the first three never reach the forwarder: the netstack drops TCP to
+any of them, and UDP to loopback or multicast, so mDNS to `224.0.0.251` goes
+nowhere whatever the policy says, and no rule changes that. UDP to `0.0.0.0`
+reaches the forwarder, and an address of the host's interfaces does, over
+TCP and UDP, so those are the ones a rule opens.
+
+The forwarder lists the host's interfaces at most once a second, however many
+connections and datagrams ask, so an address the host gains is refused within
+a second. Every address is refused until one listing has succeeded, and a
+listing that fails keeps the last one that did not. This applies to VM guests
+and to Linux process instances on a tap, as it does to the proxy below, which
+lists them on each check. A microVM that reached a service on the host's LAN
+address before needs a rule now, for example
+`--egress-allow cidr=192.168.1.20/32`.
 
 ## How a rule is matched
 
@@ -206,6 +233,82 @@ the future or is more than 24 hours ahead. A `DELETE` to a gateway started
 without `--egress-default` answers 200, as there is nothing to go back from. A
 gateway without this answers 404.
 
+## Process instances on Linux
+
+A Linux process instance joins a gateway the same way a microVM does, with
+`--net shared`, `--gateway-sock` and `--gateway-cidr`. The gateway receives the
+instance's Ethernet frames through a tap device instead of a VM socket. Those
+frames pass through the same switch and the same egress rules, so the rules
+on this page apply unchanged. The policy still belongs to the gateway, and
+every instance on it answers to the same rules. Joining needs root; see
+[networking.md](networking.md#two-join-mechanisms) and
+[process-isolation.md](process-isolation.md#network).
+
+## Process instances on macOS
+
+A process instance on macOS joins a gateway as a proxy member. It has no
+network device, so its connections go through the gateway's HTTP proxy.
+The proxy checks each connection against the policy in force when the
+connection is made. See [process-isolation.md](process-isolation.md#network)
+for how the instance reaches the proxy.
+
+**Per request.** Each HTTP `CONNECT` request and each absolute `http://`
+request is checked as the gateway checks a guest. A name in the gateway's
+zones, its `--host` records among them, resolves whatever the policy says, as
+the gateway's DNS server answers it, and a zone name with no record does not
+resolve. Any other name must pass the policy's name rules, unless a divert
+covers it, and is then asked of the host's resolver, and the answer is
+pinned for the member when the policy allows the name. Each address is then
+checked against the special addresses below and the policy. A denied request
+gets a 403 and a request whose name does not resolve, or whose connection
+fails, a 502, each with a fixed one-line body: `hull proxy: the egress policy
+refuses this target` or `hull proxy: cannot reach this target`. Why is logged
+on the gateway's host, never sent to the client, and a denial is reported as a
+rejected connection. An origin-form request, or an absolute `https://` URI,
+gets a 400. An HTTPS target goes through `CONNECT`.
+
+**Special addresses.** The proxy dials from the host, so it refuses these
+whatever the policy says: an IPv6 address, an address on the gateway's
+subnet, the gateway's own address, a link-local address in `169.254.0.0/16`,
+and the proxy's own address. No rule admits them.
+
+It also refuses a loopback, unspecified or multicast address, and every
+address of the host's own interfaces, unless the policy names it. It lists the
+interfaces again on each check, so an address the host gains is refused from
+then on, and until one listing has succeeded it treats every address as the
+host's own. The policy names such an address in one of two ways, and a deny
+rule that matches the address or the name overrides both:
+
+- a `cidr=` allow rule with a prefix longer than `/0` that contains it;
+- a name the gateway's own zones, such as its `--host` records, resolve to
+  it, when an allow `host=` rule with no wildcard character (`*`, `?`, `[` or
+  `\`) names that exact name. `host=*`, `host=?*` and `host=*.example.com` never
+  admit one. Answers from the host's resolver never qualify.
+
+The address must then pass the policy as any other does.
+
+**Swaps.** A policy swap through `--api` applies to the proxy. The gateway
+closes each tunnel that the new policy refuses, as it does for a guest.
+
+**Lifetime.** The proxy member, and its listener, live as long as the
+holder's connection to the gateway: hull's init, which keeps it for the
+instance's whole life. When that connection closes, the gateway removes the
+member and closes its tunnels. When the gateway ends the member first, by
+exiting or restarting, the init stops the instance: the sandbox would
+otherwise keep allowing a loopback port that any local process could bind
+next. hull joins only a control socket that you or root own, in a directory
+that you or root own and that nobody else may enter. See
+[process-isolation.md](process-isolation.md#network).
+
+**Diverts.** `--divert` applies to the proxy as it does to a guest. A name a
+divert covers resolves even when the policy refuses it, and its addresses are
+learned by the divert, without a pin. A `CONNECT` or plain HTTP request to a
+diverted address and port goes to the divert's socket before any other check,
+the special addresses included, with no egress check of its own. Its preamble
+names the member's address in `fd68:756c:6c::/48` and the client's port on the
+proxy as the source. A socket that cannot be reached answers 502, and the
+proxy does not go on to the name's other addresses.
+
 ## What this does not cover
 
 **Guest to guest.** Guests behind one gateway share a switch, and traffic
@@ -235,7 +338,17 @@ discarded, with or without a policy. The gateway also hands out no `AAAA`
 records, since an address the guest cannot use is one worth not giving it. The
 filter itself is written for both families already: `cidr` rules take IPv6
 prefixes and pins hold IPv6 addresses. What is missing is the forwarding, not
-the filtering.
+the filtering. The proxy member refuses IPv6 targets, literal or resolved, for
+the same reason, and an address on the gateway's own subnet, which the host's
+routes would not reach the guest at.
+
+**Process instances outside the proxy.** A process instance on macOS reaches
+the network through its proxy and its loopback ports. Other traffic is denied
+by the sandbox, and the gateway never carries it. That includes name lookups:
+the Seatbelt profile denies `/private/var/run/mDNSResponder` and its mach
+services, so a lookup cannot reach the host's resolver past the gateway's
+policy. The process resolves no external name itself; a name it sends through
+the proxy is resolved by the gateway.
 
 ## The gateway itself
 

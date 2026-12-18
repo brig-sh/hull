@@ -89,7 +89,7 @@ Networking is the part where the three backends differ most, so read
 Now run something that stays up, and clean it up:
 
 ```bash
-ID=$(hull run -d --hypervisor vz --net shared ubuntu:latest sleep 300)
+ID=$(hull run -d --hypervisor vz --net shared ubuntu:latest tail -f /dev/null)
 hull ps
 hull logs "$ID"
 hull exec -t "$ID" /bin/sh -c 'cat /etc/os-release'
@@ -138,6 +138,13 @@ the most portable way to give a guest a network.
 `vz` is the default choice. It is the backend CI exercises most, and the only
 one with checkpoint and restore, a GUI window, and Rosetta.
 [docs/backends.md](docs/backends.md) has the full comparison.
+
+Most instances boot as a VM with their own kernel. `hull run --isolation
+process` runs an image as a process on the host kernel instead: under
+`sandbox-exec` on macOS, and under runc on Linux. It starts without boot
+assets, and it shares the host kernel, so a kernel bug reachable by the
+process is an escape. [docs/process-isolation.md](docs/process-isolation.md)
+states the boundary and what each platform denies.
 
 ## Architecture
 

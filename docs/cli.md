@@ -61,7 +61,12 @@ The image reference is the first positional argument. Everything after it
 replaces the image's `Cmd`, the way `docker run` does. The image entrypoint is
 kept when that entrypoint is `urunit`.
 
-Twenty-five flags:
+Thirty-two flags on macOS. Two of them, `--allow-loopback-port` and
+`--volume`, are macOS only. `--isolation`, `--exec-host`, `--exec-host-dir`,
+`--init` and `--idle` are on both systems, though `--exec-host-dir` is refused
+outside Linux, and `--userns` is on Linux only. See
+[process-isolation.md](process-isolation.md) for the process mode.
+
 
 | Flag | Default | What it does |
 |---|---|---|
@@ -90,18 +95,65 @@ Twenty-five flags:
 | `--gui-title <text>` | | title for that window. Requires `--gui` |
 | `--rosetta` | off | run an amd64 rootfs under Rosetta translation. `vz` only; the kernel stays arm64 |
 | `--platform <os/arch>` | `linux/arm64` | image platform to pull |
+| `--isolation <mode>` | `microvm` | `microvm` boots the image as a VM. `process` runs it as a process on the host kernel: on macOS under `sandbox-exec`, on Linux under `runc`. See [process-isolation.md](process-isolation.md) |
+| `--allow-loopback-port <port>` | | macOS, with `--isolation process`: allow outbound TCP to this loopback port. Repeatable. Without it the process has no IP network at all. The process reaches the port at `$HULL_LOOPBACK_ADDR:<port>`, `127.0.0.1` on macOS, which `hull inspect` prints as `loopbackAddr` |
+| `--volume <spec>`, `-v <spec>` | | macOS, with `--isolation process`: a host directory the process may use at its own path, `/path` or `/path:ro`. There is no chroot, so a destination other than the source is refused. A read-write volume must be under your home or `/Volumes`, the only places the sandbox gives writes back; one elsewhere is refused. Volumes may nest at any depth, and the deepest one that holds a path decides. Repeatable |
+| `--exec-host <path>` | | with `--isolation process`: run this host binary under the instance's sandbox profile. On macOS it runs in place, instead of an image, and refuses a binary the instance could write (in the store or a read-write volume). On Linux it runs inside the image, which is still the first argument, from a read-only bind of the binary alone at the same path. hull checks the binary's recorded sha256 at the start and before every exec. Put `--` before its arguments. With `--idle` the binary is bound and pinned the same way but does not run: `hull exec` runs it. See [`--exec-host`](process-isolation.md#--exec-host) |
+| `--exec-host-dir <dir>` | | Linux only, with `--exec-host`: bind this directory, which must hold the binary, read-only at the same path instead of the binary alone. Refused when it is `/`, a system directory or under one, is, holds or is under a user's home directory (the homes `getent passwd` and `/etc/passwd` give, SSSD and LDAP users included), overlaps hull's or containerd's state, or holds the source of a read-write share. macOS refuses it. See [`--exec-host` on Linux](process-isolation.md#--exec-host-on-linux) |
+| `--init <mode>` | `auto` | with `--isolation process`: the instance's first process. `auto` runs hull's init when it can, and the command as the first process with a notice when it cannot; `hull` requires hull's init; `none` runs the command as the first process; `urunit` runs the Linux image's urunit and needs a command. hull's init reaps, forwards signals and keeps a run with no command up. See [The init](process-isolation.md#the-init) |
+| `--idle` | off | with `--isolation process`: run hull's init with no command. The image's entrypoint and cmd are ignored, the instance stays up until it is stopped, and `hull exec` runs in it. With `--exec-host` the binary, and on Linux its `--exec-host-dir` directory, is bound and pinned as without `--idle`, and `hull exec` runs it after checking its sha256. Needs hull's init, so it is refused with a command after the image, with arguments for the `--exec-host` binary, with `--init none` or `urunit`, and where hull cannot be the init. See [Idle](process-isolation.md#idle) |
+| `--userns <mode>` | `auto` | Linux, with `--isolation process`: `auto` runs the process in a user namespace that maps container ids 0 to 65535 to the invoking user's subordinate range, when the host can do so, and runs without one, with a notice, when it cannot. `on` refuses a run the host cannot map. `off` runs without one. See [User namespace](process-isolation.md#user-namespace) |
 
 ### Combinations hull rejects
 
 These fail before anything starts, rather than being documented and ignored:
 
 - `--pull` with any value other than `missing`, `always` or `never`
-- `--gateway-sock` without `--gateway-cidr`, and the reverse
-- `--gateway-sock` together with `--net none`
+- `--gateway-sock` without `--gateway-cidr`, and the reverse, except for a
+  process instance on macOS, which joins with `--gateway-sock` alone, as a
+  proxy member, and refuses `--gateway-cidr`
+- `--gateway-sock` together with `--net none`, with the same exception: a
+  process instance on macOS takes `--net none` alone
 - `--net` other than `none` on the `hvi` backend without `--gateway-sock`,
   because hvi's built-in stack forwards no traffic. The error names the gateway
 - `--gui` or `--rosetta` on any backend but `vz`
 - `--gui-title` without `--gui`
+- `--isolation process` with `--hypervisor`, `--qemu-path`, `--rootfs-type`,
+  `--gui`, `--rosetta`, `--shared-dir`, `--shared-dir-fd`, `--add-host`,
+  `--annotation`, `--no-boot-assets`, `--wait-ip`, `--hostname`, or `--mem` and
+  `--cpus` on macOS. On macOS also `--gateway-cidr`, `--net` other than `none`, and `--platform`
+  other than the Mac's platform. On macOS, `--gateway-sock` joins a gateway as
+  a proxy member, and `--init none` cannot be combined with it.
+  On Linux, `--net` may be `shared`, and `--gateway-sock` with `--gateway-cidr`
+  joins a gateway through a tap; see [process-isolation.md](process-isolation.md#network)
+- `--allow-loopback-port`, `--volume` or `--exec-host` without
+  `--isolation process`, and `--exec-host-dir`, `--init`, `--idle` and
+  `--userns` without it. `--exec-host-dir` on macOS, and without
+  `--exec-host`.
+- `--idle` with a command after the image, with arguments for the
+  `--exec-host` binary (on macOS an `--exec-host` run names no image, so
+  every argument is the binary's), with `--init none` or `--init
+  urunit`, and where hull's init cannot run, with the reason it cannot
+- `--isolation process` on macOS with a read-write `--volume` outside your
+  home and `/Volumes`, a volume that is or holds your home, `/Volumes` or the
+  store, the same path as both `:ro` and `:rw`, and an `--exec-host` binary
+  inside the store or a read-write volume, or whose directory is your home or
+  holds the store
+- `--isolation process` on Linux with `--mem` or `--cpus` of 0 or less
+- On Linux, `--init urunit` or `--init none` without a command, `--userns on` on a
+  host that cannot map ids or for an image whose user or group is 65536 or
+  above, `--exec-host` on a binary in hull's or containerd's state (the
+  directories the daemon reports included), under a read-write share, or where
+  a read-write share would cover it, `--exec-host-dir` on a directory that does
+  not hold the binary or that
+  [`--exec-host` on Linux](process-isolation.md#--exec-host-on-linux) refuses,
+  and, under hull's init, a read-write share at `/dev`, `/`,
+  `/dev/.hull-init` or `/dev/.hull-init-status`
+- On macOS, a command that is not an executable file by its path, or on the
+  instance's PATH for a bare name, so a detached run does not report an
+  instance that exits 127
+- On Linux, a command hull's init cannot execute: the run fails with the
+  init's reason, as runc's start fails it without the init
 - `--rosetta` without the virtiofs rootfs mode, a `urunit` init, and a static
   arm64 `busybox` at `/.rosetta/busybox` in the image
 
@@ -135,6 +187,18 @@ hull exec [options] <id> <cmd> [args...]
 the agent socket rather than writing it to a file. The host `TERM` is applied
 as a default that an explicit `--env TERM` beats.
 
+On a process instance, `hull exec` runs the command under the instance's sandbox
+profile, in the instance's home. `--user` is refused unless it names you, and
+the command gets the environment hull builds for the instance, set inside the
+sandbox. On Linux, `--user 0` (or `--user root`) is refused in an instance with
+shares when it runs without a user namespace. In an image instance `--cwd` names a directory in the image, as the
+image's `WorkingDir` does, unless it is at or under a volume's path. When stdin
+and stdout are terminals, the command runs on a pseudo-terminal of its own
+whatever `-t` says, and its output reaches your terminal through the same
+filter as a guest's. A command the exec leaves running belongs to the
+instance, and `hull stop` finds it. See
+[process-isolation.md](process-isolation.md#lifecycle).
+
 `hull exec` propagates the guest command's exit code as its own exit status.
 On Linux it runs the command through containerd and urunc, which changes
 what `--user` takes, which signals reach the command, and how `-t` sizes and
@@ -145,11 +209,11 @@ filters the terminal; see [Building on Linux](build.md#building-on-linux).
 | Command | Flags |
 |---|---|
 | `pull <image>` | `--platform` |
-| `ps` | `--all`, `-a` (accepted for compatibility with `docker ps -a`; `ps` always lists stopped instances too). Columns: ID, STATUS, EXIT, PID, IP, CREATED. No JSON mode. On Linux the status comes from containerd; see [Building on Linux](build.md#building-on-linux) |
+| `ps` | `--all`, `-a` (accepted for compatibility with `docker ps -a`; `ps` always lists stopped instances too). Columns: ID, STATUS, EXIT, PID, IP, CREATED, ISOLATION. `-` in ISOLATION marks a record hull cannot read. No JSON mode. On Linux the status comes from containerd; see [Building on Linux](build.md#building-on-linux) |
 | `stop <id>` | `--timeout`, `-t <secs>` force-kill timeout |
 | `rm <id>` | `--force`, `-f` remove a running instance. On Linux it removes a containerd container; see [Building on Linux](build.md#building-on-linux) |
 | `logs <id>` | `--follow`, `-f`; `--tail`, `-n <lines>` |
-| `inspect <id>` | none. Always prints JSON. On Linux some fields are empty; see [Building on Linux](build.md#building-on-linux) |
+| `inspect <id>` | `--json`, a no-op kept for scripts. Always prints JSON. On Linux some fields are empty; see [Building on Linux](build.md#building-on-linux) |
 | `images` | `--json` prints the store's records with full digests |
 | `rmi <image>...` | `--force`, `-f` remove one a stopped instance refers to; `--platform <p>` narrow to one platform. On Linux both mean more; see [Building on Linux](build.md#building-on-linux) |
 | `prune` | `--all` also remove every image no instance refers to; `--dry-run` print and remove nothing |
@@ -234,8 +298,11 @@ socket before it lets go. The file stays after the gateway exits. One socket
 path in a shared sticky directory such as `/tmp`, used by gateways of several
 users, is not supported: the first user's claim file keeps the others off it.
 
-See [networking.md](networking.md) and
-[network-egress.md](network-egress.md).
+On Linux, a process instance joins the gateway through a tap device it hands
+over, so `GET /members` lists it with transport `tap`. On macOS a process
+instance joins as a proxy member, which `GET /members` lists with transport
+`proxy`, and with its `name` and `addr`. See
+[networking.md](networking.md) and [network-egress.md](network-egress.md).
 
 ## Exit statuses
 
@@ -258,7 +325,8 @@ workload's status.
 ## JSON output
 
 Three commands emit JSON: `hull images --json`, `hull version --json`, and
-`hull inspect`, which always does and takes no flags.
+`hull inspect`, which always does. `hull inspect --json` is accepted and does
+the same, for scripts that ask for it.
 
 `hull version --json` leaves `commit` and `commitTime` out, rather than
 printing them empty, for a build that carried no VCS data.
@@ -283,10 +351,18 @@ It does not need to parse `--help` or match error text.
       "api": true,
       "egressDefault": true,
       "divert": true,
-      "divertLinkLocal": true
+      "divertLinkLocal": true,
+      "proxyMembers": true
     },
     "run": {
-      "hostname": true
+      "hostname": true,
+      "isolation": true,
+      "processShares": true,
+      "processInit": true,
+      "processIdle": true,
+      "processIdleExecHost": true,
+      "processUserns": false,
+      "processProxy": true
     }
   }
 }
@@ -298,7 +374,29 @@ It does not need to parse `--help` or match error text.
 | `gateway.egressDefault` | `hull network-gateway` takes `--egress-default` |
 | `gateway.divert` | `hull network-gateway` takes `--divert` |
 | `gateway.divertLinkLocal` | `--divert` takes an address in `169.254.0.0/16` |
+| `gateway.proxyMembers` | the gateway takes a proxy member, which a macOS process instance joins with `--gateway-sock` |
 | `run.hostname` | `hull run` takes `--hostname` |
+| `run.isolation` | `hull run` takes `--isolation` |
+| `run.processShares` | a process instance takes a host directory: `--shared-dir` on Linux, `-v` on macOS |
+| `run.processInit` | `hull run` takes `--init`, and this hull can run as a process instance's init. On Linux that takes a static executable of the host's architecture, so a hull built with cgo reports false. On macOS the binary must lie outside every root a process instance's sandbox closes: your home, `/Volumes` and the store `--store-dir` names, so a hull in `~/go/bin` reports false. |
+| `run.processIdle` | `hull run` takes `--idle`: a process instance runs hull's init with no command, whatever the image names. It is true exactly when `run.processInit` is, since only hull's init idles |
+| `run.processIdleExecHost` | `hull run` takes `--idle` with `--exec-host`: the binary is bound and pinned as for a run that runs it, hull's init idles, and `hull exec` runs the binary after checking its sha256. It is true exactly when `run.processIdle` is |
+| `run.processUserns` | `hull run` takes `--userns`, and this host can map a user namespace for a process instance. It is the host probe only: it does not ask the daemon. `hull inspect` prints the answer for each instance |
+| `run.processProxy` | a process instance joins a gateway as a proxy member: `--gateway-sock` on macOS. On macOS hull's init holds the member, so it is false wherever `run.processInit` is. It is false on Linux, which joins through a tap |
+
+`run.processUserns` is the one value that probes the host. It checks that
+containerd is not rootless, that hull runs through `sudo` or as a user other
+than root, that `/etc/subuid` and `/etc/subgid` give the invoking user a range
+of 65536 ids, that `max_user_namespaces` is above 0, and that the kernel has
+`mount_setattr` (Linux 5.12). It checks no file system, and it does not ask the
+daemon. A run can still go without a namespace, or be refused under `--userns
+on`, when a share or the `--exec-host` binary sits on a file system that takes
+no id-mapped mount, or when the daemon is older than containerd 2 or the runc
+it runs, as its `io.containerd.runc.v2` shim reports it, is older than 1.2, or
+its snapshotter cannot remap ids and hull is not root. The runc on hull's own
+PATH does not count. `hull inspect` has the answer for each instance, in
+`userns` and `usernsFallback`. `run.processInit` reads this hull's own binary
+on Linux and macOS.
 
 A value says what is built into this binary on this platform. It does not
 say what the host allows at the moment. hull reads each value from the code
@@ -320,6 +418,48 @@ printing them empty.
 hull's JSON output escapes the C1 control range, U+0080 to U+009F, as `\u00XX`,
 so a hostile image label or instance name cannot drive the reader's terminal.
 The result is still valid JSON and decodes to the same string.
+
+`hull inspect` prints `isolation`, `boundary` and `source`. A microVM record:
+
+```json
+{
+  "id": "web",
+  "isolation": "microvm",
+  "boundary": {
+    "type": "microVM",
+    "sharedKernel": false,
+    "mechanism": "a guest kernel under a hypervisor"
+  },
+  "source": { "type": "image", "digest": "sha256:9f3c..." }
+}
+```
+
+A process instance on macOS, run from a host binary:
+
+```json
+{
+  "id": "tool",
+  "isolation": "process",
+  "boundary": {
+    "type": "process",
+    "sharedKernel": true,
+    "mechanism": "a host process under Seatbelt (sandbox-exec)",
+    "note": "the process shares the host kernel; a kernel bug reachable by an unprivileged process is an escape"
+  },
+  "source": { "type": "host", "path": "/usr/local/bin/tool", "sha256": "4b1e..." },
+  "loopbackAddr": "127.0.0.1"
+}
+```
+
+`source.type` is `image` with a `digest` for an image, and `host` with a
+`path` and `sha256` for `--exec-host`, on every system. For a process instance,
+`inspect` also prints `init`, the first process: `hull`, `none` or `urunit`,
+and `"idle": true` for an `--idle` run, whose init runs no command. On
+Linux it prints `userns` as `on` or `off`, and `usernsFallback` with the reason
+when the instance ran without a namespace, including `--userns off`. On macOS
+it prints `proxyAddr` for an instance that joined a gateway. An
+instance record from before the `isolation` field prints `"isolation":
+"microvm"`.
 
 `hull inspect` does not print environment values. It does print the full
 recorded monitor command line, which includes every share's host path and the
@@ -361,7 +501,7 @@ See [telemetry.md](telemetry.md).
 
 | Variable | What it does |
 |---|---|
-| `HULL_TERMINAL_FILTER` | `off`, `0`, `none` or `false` turns off the filter hull puts between guest output and your terminal, which blocks OSC 52 clipboard reads, DCS passthrough and cursor-position queries. Anything else leaves it on |
+| `HULL_TERMINAL_FILTER` | `off`, `0`, `none` or `false` turns off the filter hull puts between guest output, or a process instance's, and your terminal, which blocks OSC 52 clipboard reads, DCS passthrough and cursor-position queries. Anything else leaves it on |
 | `HULL_ROOTFS_MODE` | `overlay-block` boots a container (hvi and vz) from two disks: a read-only ext4 of the image, built once per image at `<store>/images/<digest>/rootfs.ext4`, as the overlay lower (serial `disk0`), and a per-instance sparse 16 GiB ext4 as the upper (`disk1`). Unset keeps the default root. Any other value is refused, and outside a container boot it is ignored with a warning. It takes images from the store only: a local bundle (`hull run ./dir`) is refused. It cannot be checkpointed. See [storage.md](storage.md#where-the-guests-root-filesystem-actually-is) |
 | `HULL_HVI_ROOTFS_UPPER` | hvi container boot only. `virtiofs` or `block` keeps the image's virtio-fs share as a read-only overlay lower and gives the instance an upper: a directory exported as `rootfs-upper`, or a sparse 16 GiB ext4 disk. Unset keeps the APFS clone. Any other value is refused; set for a run it does not apply to (vz, a unikernel, `--rootfs-type block`), it is ignored with a warning. Cannot be combined with `HULL_ROOTFS_MODE` |
 | `CI` | counts the session as non-interactive, so the consent prompt never shows |
