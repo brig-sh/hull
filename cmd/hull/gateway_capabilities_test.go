@@ -165,3 +165,19 @@ func TestCapabilitiesReportRunHostname(t *testing.T) {
 		t.Errorf("capabilities.run of a run without --hostname = %v, want hostname false", got)
 	}
 }
+
+// A gateway with a control socket takes a proxy member over it, so the key
+// follows --socket.
+func TestGatewayCapabilitiesProxyMembers(t *testing.T) {
+	root := newApp()
+	gw := root.Command("network-gateway")
+	if gw == nil {
+		t.Fatal("this platform's hull registers no network-gateway")
+	}
+	if !gatewayHasFlag(gw, "socket") {
+		t.Fatal("the gateway has no --socket")
+	}
+	if !reportedGateway(t, root)["proxyMembers"] {
+		t.Error("capabilities.gateway.proxyMembers is false")
+	}
+}

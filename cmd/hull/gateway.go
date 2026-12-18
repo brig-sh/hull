@@ -226,6 +226,9 @@ type gatewayCapabilities struct {
 	// forwarder's ordering is not asked; it changed in the same commit as
 	// the parser and has its own test in internal/netgw.
 	DivertLinkLocal bool `json:"divertLinkLocal"`
+	// ProxyMembers is a gateway that takes a process instance on macOS as a
+	// proxy member, over its control socket.
+	ProxyMembers bool `json:"proxyMembers"`
 }
 
 // linkLocalDivert is the --divert the report asks the gateway's own parser
@@ -248,6 +251,7 @@ func gatewayCapabilitiesOf(gw *cli.Command) gatewayCapabilities {
 		API:           has("api"),
 		EgressDefault: has("egress-default"),
 		Divert:        has("divert"),
+		ProxyMembers:  has("socket"),
 	}
 	if c.Divert {
 		_, err := netgw.ParseDiverts([]string{linkLocalDivert})

@@ -76,7 +76,8 @@ type versionPayload struct {
 
 // capabilities is what this binary can do on this platform: the code paths
 // compiled in, not what the host allows at the moment. Reading it starts
-// nothing, opens no socket and needs no store or instance.
+// nothing, opens no socket and needs no store or instance. The one key read
+// from the host is run.processUserns; see runCapabilities.
 //
 // Keys are only ever added, never renamed or removed. A caller reads a
 // missing key as "not supported" and ignores keys it does not know, so an
@@ -94,6 +95,34 @@ type capabilities struct {
 type runCapabilities struct {
 	// Hostname is --hostname, the guest's host name.
 	Hostname bool `json:"hostname"`
+	// Isolation is --isolation: run can start a process instance as well
+	// as a microVM.
+	Isolation bool `json:"isolation"`
+	// ProcessShares is a process instance that takes a host directory:
+	// --shared-dir on Linux, as a user other than root, and -v on macOS.
+	// A hull without the key refuses --shared-dir for a process instance
+	// on Linux.
+	ProcessShares bool `json:"processShares"`
+	// ProcessInit is --init: a process instance runs under hull's init,
+	// and a run with no command stays up.
+	ProcessInit bool `json:"processInit"`
+	// ProcessIdle is --idle: a process instance runs hull's init with no
+	// command, whatever the image names. It is true exactly when
+	// ProcessInit is, since only hull's init idles.
+	ProcessIdle bool `json:"processIdle"`
+	// ProcessIdleExecHost is --idle with --exec-host: the binary is bound
+	// and pinned as for a run, hull's init idles, and hull exec runs the
+	// binary after checking its pin. It is true exactly when ProcessIdle
+	// is, on a hull whose run takes --exec-host.
+	ProcessIdleExecHost bool `json:"processIdleExecHost"`
+	// ProcessUserns is --userns with a host that can map a process
+	// instance's ids into a user namespace. It is the one key read from
+	// the host, and only the host's side: the daemon is not asked, and
+	// hull inspect says what each run got.
+	ProcessUserns bool `json:"processUserns"`
+	// ProcessProxy is a process instance that joins a gateway as a proxy
+	// member, on macOS.
+	ProcessProxy bool `json:"processProxy"`
 }
 
 // hasFlag reports whether cmd registers a flag of this name.
@@ -116,7 +145,19 @@ func capabilitiesOf(root *cli.Command) capabilities {
 		c.Gateway = &g
 	}
 	if run := root.Command("run"); run != nil {
-		c.Run = &runCapabilities{Hostname: hasFlag(run, "hostname")}
+		initOK := hasFlag(run, "init") && processInitCapability(root)
+		c.Run = &runCapabilities{
+			Hostname:  hasFlag(run, "hostname"),
+			Isolation: hasFlag(run, "isolation"),
+			// Every build with process instances shares a directory with
+			// them.
+			ProcessShares:       hasFlag(run, "isolation"),
+			ProcessInit:         initOK,
+			ProcessIdle:         initOK && hasFlag(run, "idle"),
+			ProcessIdleExecHost: initOK && hasFlag(run, "idle") && hasFlag(run, "exec-host"),
+			ProcessUserns:       hasFlag(run, "userns") && processUsernsCapability(),
+			ProcessProxy:        processProxyCapability(run, initOK),
+		}
 	}
 	return c
 }
