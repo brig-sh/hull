@@ -16,15 +16,7 @@ package main
 
 import (
 	"fmt"
-
-	"golang.org/x/sys/unix"
 )
-
-// unixSocketPathMax is the longest unix socket path the kernel binds: the
-// sun_path array less its terminating NUL, 103 bytes on macOS and 107 on
-// Linux. Longer paths fail deep inside the VMM ("path must be shorter than
-// SUN_LEN") after the instance has been staged, so hull checks up front.
-const unixSocketPathMax = len(unix.RawSockaddrUnix{}.Path) - 1
 
 // checkUnixSocketPath rejects a socket path the kernel cannot bind, naming
 // the path, its length and the way out. The store directory is the only

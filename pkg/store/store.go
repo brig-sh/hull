@@ -25,7 +25,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -847,23 +846,4 @@ func (s *Store) DeleteInstance(id string) error {
 // RootDir returns the root directory of the store
 func (s *Store) RootDir() string {
 	return s.rootDir
-}
-
-// lockFile takes an exclusive advisory lock on the store, serializing
-// mutations across processes (the in-process mutex only covers one process).
-// It returns an unlock function.
-func (s *Store) lockFile() (func(), error) {
-	lockPath := filepath.Join(s.rootDir, ".lock")
-	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
-		return nil, fmt.Errorf("failed to open store lock: %w", err)
-	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
-		_ = f.Close()
-		return nil, fmt.Errorf("failed to lock store: %w", err)
-	}
-	return func() {
-		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
-		_ = f.Close()
-	}, nil
 }

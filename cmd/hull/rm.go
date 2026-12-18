@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//go:build darwin
+//go:build darwin || windows
 
 package main
 
@@ -21,7 +21,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"syscall"
 	"time"
 
 	"github.com/urfave/cli/v3"
@@ -150,7 +149,7 @@ func forceKillVMM(instanceID string, pid int) error {
 	}
 
 	log.Debugf("Force stopping instance %s (pid %d)", instanceID, pid)
-	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+	if err := killVMM(pid); err != nil {
 		return fmt.Errorf("failed to kill VMM for %s (pid %d): %w", instanceID, pid, err)
 	}
 	if !waitForExit(pid, forceKillGrace) {
@@ -180,7 +179,7 @@ func removeWedgedInstance(s *store.Store, instanceID string, readErr error) erro
 	// have been started for this name. Say so rather than implying the host is
 	// now clean.
 	log.Warnf("instance %s has no readable state (%v); removing the directory. "+
-		"If a VMM was started for it, check for a stray process with `ps ax | grep vz-runner`",
+		"If a VMM was started for it, "+strayVMMHint,
 		instanceID, readErr)
 
 	if err := s.DeleteInstance(instanceID); err != nil {

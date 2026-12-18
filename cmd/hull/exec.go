@@ -165,7 +165,7 @@ func execInstance(_ context.Context, cmd *cli.Command) error {
 
 	// Raw mode is stdin's business: it is the descriptor whose echo and line
 	// discipline we take over.
-	var origTermios *syscall.Termios
+	var origTermios *termState
 	if useTTY && stdinIsTTY {
 		origTermios, err = makeRawTerminal(stdinFd)
 		if err != nil {

@@ -21,7 +21,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 )
 
 // Pull staging directories, and the locks that say whose they are.
@@ -53,38 +52,6 @@ var ErrStagingInUse = errors.New("a pull is using the staging directory")
 // descriptor. Close releases it; so does the death of the process.
 type StagingLock struct {
 	f *os.File
-}
-
-// lockDir takes the lock on dir, waiting for it or not. Busy without waiting
-// is ErrStagingInUse.
-func lockDir(dir string, wait bool) (*StagingLock, error) {
-	f, err := os.Open(dir)
-	if err != nil {
-		return nil, err
-	}
-	how := syscall.LOCK_EX
-	if !wait {
-		how |= syscall.LOCK_NB
-	}
-	if err := syscall.Flock(int(f.Fd()), how); err != nil {
-		_ = f.Close()
-		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil, fmt.Errorf("%w: %s", ErrStagingInUse, filepath.Base(dir))
-		}
-		return nil, fmt.Errorf("failed to lock %s: %w", dir, err)
-	}
-	return &StagingLock{f: f}, nil
-}
-
-// Close releases the lock. Closing twice is harmless.
-func (l *StagingLock) Close() error {
-	if l == nil || l.f == nil {
-		return nil
-	}
-	f := l.f
-	l.f = nil
-	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
-	return f.Close()
 }
 
 // CreateStaging creates a staging directory and returns it locked.
@@ -251,47 +218,4 @@ func RemoveTree(dir string) error {
 	})
 	_ = sub.Close()
 	return parent.RemoveAll(base)
-}
-
-// DirDiskUsage sums what a directory tree actually occupies, so the figure
-// printed is the space the host gets back rather than the size of the layers
-// the image was pulled from.
-//
-// Blocks, not sizes: an unpacked rootfs is mostly small files, each rounded up
-// to a block, and a sparse file occupies less than it claims. Hard links are
-// counted once -- unpack creates them for repeated layer entries, and counting
-// each name would overstate the total.
-//
-// APFS clones are counted in full, since each clone reports the blocks it
-// shares. Nothing hull writes under images/ is a clone of another entry there,
-// so the figure is exact for a store hull built and an upper bound for one
-// somebody has copied inside with `cp -c`.
-//
-// Returns what it managed to measure. A walk that fails part-way gives a low
-// figure in a report; refusing to delete over it would be worse.
-func DirDiskUsage(dir string) int64 {
-	var total int64
-	seen := make(map[uint64]bool)
-	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return nil
-		}
-		info, err := d.Info()
-		if err != nil {
-			return nil
-		}
-		st, ok := info.Sys().(*syscall.Stat_t)
-		if !ok {
-			return nil
-		}
-		if st.Nlink > 1 {
-			if seen[st.Ino] {
-				return nil
-			}
-			seen[st.Ino] = true
-		}
-		total += st.Blocks * 512
-		return nil
-	})
-	return total
 }

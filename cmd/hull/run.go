@@ -18,7 +18,6 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -38,7 +37,6 @@ import (
 	"github.com/NOFireAI/urunit/go/urunitconf"
 	"github.com/brig-sh/hull/internal/bootassets"
 	"github.com/brig-sh/hull/internal/hypervisors"
-	"github.com/brig-sh/hull/internal/initrd"
 	"github.com/brig-sh/hull/internal/isolation"
 	"github.com/brig-sh/hull/internal/qmp"
 	"github.com/brig-sh/hull/internal/unikernels"
@@ -1108,77 +1106,43 @@ exec %s "$@"
 	}
 
 	if containerBoot {
-		if err := initrd.AddFileToInitrd(initrdPath, strings.Join(cmdLine, "\n")+"\n", "/urunc-cmd"); err != nil {
-			return fmt.Errorf("add OCI command to boot initrd: %w", err)
-		}
-		if err := initrd.AddFileToInitrd(initrdPath, strings.Join(ociSpec.Process.Env, "\n")+"\n", "/urunc-env"); err != nil {
-			return fmt.Errorf("add OCI environment to boot initrd: %w", err)
-		}
-		if containerMounts.Len() > 0 {
-			if err := initrd.AddFileToInitrd(initrdPath, containerMounts.String(), "/urunc-mounts"); err != nil {
-				return fmt.Errorf("add virtio-fs shares to boot initrd: %w", err)
-			}
-		}
-		// /init mounts the root the command line names directly, and under
-		// an overlay only when a marker asks for one: the overlay-block and
-		// persistent-upper markers below, or /urunc-overlay, a tmpfs upper
-		// over a share the guest must not write. That is every virtiofs root
-		// but hvi's per-instance clone, which is exported read-write.
-		if rootfsDiskImage == "" && !containerRootfsDirect &&
-			containerRootfsLower == "" && containerRootfsUpper == "" {
-			if err := initrd.AddFileToInitrd(initrdPath, "true\n", "/urunc-overlay"); err != nil {
-				return fmt.Errorf("select a tmpfs overlay over the rootfs in boot initrd: %w", err)
-			}
-		}
-		if containerRootfsLower != "" {
-			if err := initrd.AddFileToInitrd(initrdPath, containerRootfsLower+"\n", "/urunc-rootfs-lower"); err != nil {
-				return fmt.Errorf("select overlay lower layer in boot initrd: %w", err)
-			}
-		}
-		if containerRootfsUpper != "" {
-			if err := initrd.AddFileToInitrd(initrdPath, containerRootfsUpper+"\n", "/urunc-rootfs-upper"); err != nil {
-				return fmt.Errorf("select overlay upper layer in boot initrd: %w", err)
-			}
-		}
 		resolver, err := containerBootResolver(gatewayIP)
 		if err != nil {
 			return err
-		}
-		if resolver != "" {
-			if err := initrd.AddFileToInitrd(initrdPath, "nameserver "+resolver+"\n", "/urunc-resolv.conf"); err != nil {
-				return fmt.Errorf("add resolver to boot initrd: %w", err)
-			}
 		}
 		// hvi has had a PL031 RTC on the bus since 0.1.0-rc.1, and the guest
 		// kernel builds its driver in, so the seed is most likely redundant.
 		// It stays until a boot without it is tested: TLS and build tools
 		// need a sane clock from the first second.
+		epoch := ""
 		if vmmType == hypervisors.HviVmm {
-			epoch := strconv.FormatInt(time.Now().Unix(), 10) + "\n"
-			if err := initrd.AddFileToInitrd(initrdPath, epoch, "/urunc-epoch"); err != nil {
-				return fmt.Errorf("add boot time to boot initrd: %w", err)
-			}
+			epoch = strconv.FormatInt(time.Now().Unix(), 10) + "\n"
 		}
 		hosts, err := containerHosts(containerMetadataRootfs, addHosts)
 		if err != nil {
 			return err
 		}
-		if hosts != "" {
-			if err := initrd.AddFileToInitrd(initrdPath, hosts, "/urunc-hosts"); err != nil {
-				return fmt.Errorf("add hosts file to boot initrd: %w", err)
-			}
-		}
-		if name := initrdHostname(ociSpec.Hostname); name != "" {
-			if err := initrd.AddFileToInitrd(initrdPath, name+"\n", "/urunc-hostname"); err != nil {
-				return fmt.Errorf("add hostname to boot initrd: %w", err)
-			}
-		} else if ociSpec.Hostname != "" {
-			log.Warnf("Host name %q is not one DNS label of letters, digits and '-'; the guest keeps its default", ociSpec.Hostname)
-		}
-		if rosetta {
-			if err := initrd.AddFileToInitrd(initrdPath, "true\n", "/urunc-rosetta"); err != nil {
-				return fmt.Errorf("enable Rosetta in boot initrd: %w", err)
-			}
+		// /init mounts the root the command line names directly, and under
+		// an overlay only when a marker asks for one: the overlay-block and
+		// persistent-upper markers, or /urunc-overlay, a tmpfs upper over a
+		// share the guest must not write. That is every virtiofs root but
+		// hvi's per-instance clone, which is exported read-write.
+		overlay := rootfsDiskImage == "" && !containerRootfsDirect &&
+			containerRootfsLower == "" && containerRootfsUpper == ""
+		if err := addContainerBootFiles(initrdPath, containerBootFiles{
+			cmdLine:     cmdLine,
+			env:         ociSpec.Process.Env,
+			mounts:      containerMounts.String(),
+			overlay:     overlay,
+			rootfsLower: containerRootfsLower,
+			rootfsUpper: containerRootfsUpper,
+			resolver:    resolver,
+			epoch:       epoch,
+			hosts:       hosts,
+			hostname:    ociSpec.Hostname,
+			rosetta:     rosetta,
+		}); err != nil {
+			return err
 		}
 	}
 
@@ -1639,14 +1603,6 @@ exec %s "$@"
 	return err
 }
 
-// hostShare is one host directory exported to the guest: where it comes from,
-// where the init wrapper mounts it, the virtiofs or 9p tag that carries it and
-// whether the guest may write to it.
-type hostShare struct {
-	host, guest, tag string
-	readOnly         bool
-}
-
 // parseShares turns the --shared-dir and --shared-dir-fd flags into exports,
 // and returns the descriptors it took ownership of along with them.
 //
@@ -1776,8 +1732,6 @@ func parseShares(pathSpecs, fdSpecs []string, vmmName string) ([]hostShare, []*o
 	return shares, files, nil
 }
 
-func shareTag(i int) string { return fmt.Sprintf("share%d", i) }
-
 // checkShareMode refuses a read-only share on a backend that cannot hold it
 // read-only. flag names the flag the share came from, as splitShareSpec's
 // errors do.
@@ -1789,16 +1743,6 @@ func checkShareMode(flag, spec, vmmName string, readOnly bool) error {
 	if readOnly && vmmName == "qemu" {
 		return fmt.Errorf("%s %q: read-only shares are not supported on the qemu backend; "+
 			"use --hypervisor vz, or drop the :ro suffix to mount it read-write", flag, spec)
-	}
-	return nil
-}
-
-// checkScriptGuestPath refuses a guest path the guest's init script cannot
-// carry: the script that mounts the shares names the path unquoted, so a
-// space or a tab would split it and a quote would open a string.
-func checkScriptGuestPath(guestPath string) error {
-	if strings.ContainsAny(guestPath, " \t'\"") {
-		return fmt.Errorf("guest path %q must not contain spaces or quotes", guestPath)
 	}
 	return nil
 }
@@ -2019,21 +1963,6 @@ func restoreClonedHardlinks(source, destination string) error {
 	})
 }
 
-// containerBootResolver returns the resolver that the generic boot initrd can
-// install before switch_root. A static kernel ip= configuration does not fill
-// /proc/net/pnp, so a gateway guest is handed the gateway's resolver here.
-//
-// There is no hvi case. hvi's built-in stack answers DNS at 10.0.2.3, but its
-// resolver cannot reach anything from inside the VMM's sandbox, and
-// checkHviNetworking refuses every hvi run that would have used it.
-func containerBootResolver(gatewayCIDR string) (string, error) {
-	if gatewayCIDR == "" {
-		return "", nil
-	}
-	_, gateway, _, err := gatewayNetConfig(gatewayCIDR)
-	return gateway, err
-}
-
 // vzNetArgs returns the vz-runner flags that carry `--net none` to the backend.
 //
 // The other backends take "no network" by omission: QEMU and HVI are given no
@@ -2090,100 +2019,6 @@ func checkHviNetworking(vmm hypervisors.VmmType, netMode, gatewaySock string) er
 		netMode)
 }
 
-// verifyContainerBootAssets checks the kernel and initrd this run is about to
-// boot against the provenance record beside them.
-//
-// It takes paths, not a decision about where they came from, and that is the
-// point. The content check used to live inside bootassets.Ensure, which runs
-// only when hull resolves the assets itself -- and the caller that boots most
-// of these sandboxes does not let it. brig finds the kernel in the same shared
-// asset directory with its own stat-and-non-zero-size check and passes hull the
-// result in the bootKernel/bootInitrd annotations, which it does for six of its
-// eight shipped profiles. So the verification was in the tree, was tested, and
-// never executed for the path real users take: the annotations were set, the
-// Ensure branch was skipped, and the kernel went to the VMM unhashed.
-//
-// Hanging it off the files instead means there is no branch to miss. Every
-// container boot has a kernel path by the time it reaches here, whoever chose
-// it, and a future resolver -- another runtime, a new flag, a cache -- is
-// covered without anyone remembering this exists. When hull did resolve the
-// assets itself the files are hashed twice; that costs a sha256 over a file
-// already in the page cache, which is a price worth paying for a check that
-// cannot be routed around.
-//
-// A kernel with no record beside it is not refused. HULL_BOOT_ASSETS pointing
-// at somebody's own build is a supported way to work and there is nothing to
-// compare it against, so it is reported and allowed. A record that disagrees
-// with the bytes, or one that does not cover them, stops the run.
-
-// verifyStagedBootAsset checks a staged copy against the record beside the
-// original, and decides what an absent record means.
-//
-// The policy differs by where the original lives, which is the distinction the
-// old warn-and-boot missed. A file in hull's OWN asset directory got there
-// through Fetch, which writes a record; if the record is gone, something
-// removed it, and `rm provenance.json` was a one-unlink downgrade that worked
-// in every mode including HULL_VERIFY=require. A file the operator pointed at
-// with --boot-kernel is theirs, and hull has never claimed to vouch for it.
-func verifyStagedBootAsset(storeDir, original, staged string) error {
-	err := bootassets.VerifyStagedCopy(original, staged)
-	switch {
-	case err == nil:
-		return nil
-	case errors.Is(err, bootassets.ErrNoProvenance):
-		// An absent record is ambiguous, and the first version of this refused
-		// outright for anything inside hull's own asset directory. That broke a
-		// real boot within the hour: assets fetched before the record existed
-		// -- or by brig's Linux fetcher, which still writes none -- have no
-		// record through no fault of anyone, and ErrNoProvenance's own comment
-		// says as much: "a cache written by an older hull is a migration, not
-		// an attack". Refusing it was overriding that decision without doing
-		// the migration.
-		//
-		// So the refusal is tied to the mode instead, which is what the finding
-		// was actually about: HULL_VERIFY=require was referenced in exactly one
-		// place, inside Fetch, and never covered a boot at all. Now it does.
-		// Under the default it warns, and names the fix.
-		inOurs, dirErr := underBootAssetDir(storeDir, original)
-		if bootassets.VerifyModeFromEnv() == bootassets.VerifyRequire {
-			return fmt.Errorf("refusing to boot %s: %s=require and it has no provenance "+
-				"record beside it, so nothing vouches for its contents. Run "+
-				"`hull assets pull --force` to fetch and record them again",
-				original, bootassets.VerifyModeEnv)
-		}
-		if dirErr == nil && inOurs {
-			log.Warnf("%s is in hull's own boot-asset directory but has no provenance "+
-				"record beside it, so nothing vouches for its contents. Fetch writes one; "+
-				"`hull assets pull --force` will record them. Booting as given "+
-				"(%s=require refuses instead)", original, bootassets.VerifyModeEnv)
-			return nil
-		}
-		log.Warnf("%s has no provenance record beside it, so nothing vouches for its "+
-			"contents; it is being booted as given", original)
-		return nil
-	default:
-		return fmt.Errorf("refusing to boot this kernel: %w", err)
-	}
-}
-
-// underBootAssetDir reports whether a path is inside the directory hull fetches
-// boot assets into.
-func underBootAssetDir(storeDir, path string) (bool, error) {
-	assetDir, err := bootassets.Dir(storeDir)
-	if err != nil {
-		return false, err
-	}
-	absAsset, err := filepath.Abs(assetDir)
-	if err != nil {
-		return false, err
-	}
-	rel, err := filepath.Rel(absAsset, path)
-	if err != nil {
-		return false, err
-	}
-	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)), nil
-}
-
 // imageCarriesKernel reports whether the image brought a kernel of its own, in
 // which case there is nothing for the generic boot assets to do.
 //
@@ -2222,26 +2057,6 @@ func imageCarriesKernel(annotations map[string]string) bool {
 // They test for it with errors.Is so a planted path is distinguishable from a
 // full disk or a read-only store.
 var errImagePlantedPath = errors.New("the image planted a path that leads out of the rootfs")
-
-// rootfsRefusal labels what an os.Root operation on an unpacked image returned,
-// separating containment from ordinary failure.
-//
-// os.Root reports every genuine filesystem failure as a syscall errno (ENOENT,
-// EACCES, ENOSPC). Containment is the one refusal it synthesises itself -- an
-// unexported "path escapes from parent" with no errno behind it -- so a
-// PathError with no errno inside is the kernel-backed walk telling us this name
-// leaves the rootfs. The original error is kept wrapped either way, so
-// errors.Is(err, os.ErrNotExist) still works for callers that treat a missing
-// file as normal.
-func rootfsRefusal(op, entry string, err error) error {
-	var pathErr *os.PathError
-	var errno syscall.Errno
-	if errors.As(err, &pathErr) && !errors.As(pathErr.Err, &errno) {
-		return fmt.Errorf("refusing to %s %q in the image rootfs: %w: %w",
-			op, entry, errImagePlantedPath, err)
-	}
-	return fmt.Errorf("failed to %s %q in the image rootfs: %w", op, entry, err)
-}
 
 // preflightStreamGateway returns the QEMU stream socket of the gateway whose
 // control socket is gatewaySock, which qemu and hvi join. It refuses a socket
@@ -2282,31 +2097,6 @@ func writeIntoRootfs(rootfsDir, name string, data []byte, perm os.FileMode) erro
 		return rootfsRefusal("write", name, err)
 	}
 	return nil
-}
-
-// readFromRootfs reads one of the image's own files, through the same os.Root
-// containment as writeIntoRootfs. A read matters as much as a write here:
-// hull copies /etc/hosts out of the rootfs and into guest-visible metadata, so
-// an image that ships it as a symlink to a host file would have hull hand that
-// file's contents to the guest.
-//
-// An empty rootfsDir means the caller has no metadata source for this instance
-// and is reported as a missing file, which is how the plain os.ReadFile this
-// replaces behaved for a path that did not exist.
-func readFromRootfs(rootfsDir, name string) ([]byte, error) {
-	if rootfsDir == "" {
-		return nil, fmt.Errorf("no image rootfs to read %q from: %w", name, os.ErrNotExist)
-	}
-	root, err := os.OpenRoot(rootfsDir)
-	if err != nil {
-		return nil, fmt.Errorf("failed to open image rootfs %s: %w", rootfsDir, err)
-	}
-	defer func() { _ = root.Close() }()
-	data, err := root.ReadFile(name)
-	if err != nil {
-		return nil, rootfsRefusal("read", name, err)
-	}
-	return data, nil
 }
 
 // openImageFile resolves a file the image nominated -- a binary, kernel or
@@ -2414,21 +2204,6 @@ const (
 	stagedHostInitrdName = "boot-initrd"
 )
 
-// maxBootFileBytes bounds a staged kernel or initrd.
-//
-// 2 GiB is far past anything real -- the guest kernels hull ships are tens of
-// megabytes -- and the number only has to be small enough that an image cannot
-// use the staging copy to fill the host's disk once per run. The image's own
-// layer cap does not help here: it is 16 GiB and it is per layer, while this
-// copy happens again for every instance and every supervisor restart.
-const maxBootFileBytes = 2 << 30
-
-// errStageBootFile marks a failure to put the copy in place, as opposed to a
-// failure to resolve the name. The callers that treat an absent or unusable
-// image file as "no initrd, share the rootfs directory instead" must not
-// silently take that branch because the disk filled up.
-var errStageBootFile = errors.New("failed to stage the image's boot file")
-
 // stageImageBootFile copies a file the image nominated into the instance
 // directory and returns that copy's path, which is what the VMM is given.
 //
@@ -2459,58 +2234,6 @@ var errStageBootFile = errors.New("failed to stage the image's boot file")
 // clones or rebuilds the whole rootfs per instance; it is not measurable
 // beside that. The copy lives in the instance directory, so `hull rm` removes
 // it with everything else and nothing has to remember to clean it up.
-
-// stageHostBootFile copies a host boot asset into the instance directory and
-// returns the copy's path.
-//
-// The image-nominated path has done this since round 4, for a reason its own
-// comment states: "a path is re-resolved by whoever opens it next". The HOST
-// path -- the kernel and initrd hull fetched into its shared asset directory --
-// did not, and that is the more exposed of the two. It was hashed against the
-// provenance record here and then handed to the VMM as the same path string,
-// with the whole of rootfs preparation in between; for a block rootfs that is
-// an mke2fs over a multi-gigabyte tree. Anything that can write in the asset
-// directory -- which is precisely the capability the record exists to defend
-// against, and which brig's own fetcher creates 0755 -- could replace the file
-// in that window and the VMM would boot the replacement.
-//
-// The copy is bounded and refuses anything that is not a regular file, for the
-// same reasons as stageImageBootFile, and the destination is opened
-// O_EXCL|O_NOFOLLOW so it cannot be redirected either.
-func stageHostBootFile(hostPath, instanceDir, staged string) (string, error) {
-	src, err := os.OpenFile(hostPath, os.O_RDONLY|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return "", fmt.Errorf("%w %q: %w", errStageBootFile, hostPath, err)
-	}
-	defer func() { _ = src.Close() }()
-	info, err := src.Stat()
-	if err != nil {
-		return "", fmt.Errorf("%w %q: %w", errStageBootFile, hostPath, err)
-	}
-	if !info.Mode().IsRegular() {
-		return "", fmt.Errorf("%w %q: it is not a regular file (%s)",
-			errStageBootFile, hostPath, info.Mode().Type())
-	}
-
-	dest := filepath.Join(instanceDir, staged)
-	dst, err := os.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY|syscall.O_NOFOLLOW, 0o600)
-	if err != nil {
-		return "", fmt.Errorf("%w %q to %s: %w", errStageBootFile, hostPath, dest, err)
-	}
-	n, err := io.Copy(dst, io.LimitReader(src, maxBootFileBytes+1))
-	if err == nil && n > maxBootFileBytes {
-		err = fmt.Errorf("it is larger than the %d byte limit for a boot file", maxBootFileBytes)
-	}
-	if err != nil {
-		_ = dst.Close()
-		_ = os.Remove(dest)
-		return "", fmt.Errorf("%w %q to %s: %w", errStageBootFile, hostPath, dest, err)
-	}
-	if err := dst.Close(); err != nil {
-		return "", fmt.Errorf("%w %q to %s: %w", errStageBootFile, hostPath, dest, err)
-	}
-	return dest, nil
-}
 
 func stageImageBootFile(rootfsDir, name, instanceDir, staged string) (string, error) {
 	_, src, err := openImageFile(rootfsDir, name)
@@ -2554,37 +2277,6 @@ func stageImageBootFile(rootfsDir, name, instanceDir, staged string) (string, er
 	return dest, nil
 }
 
-// containerHosts builds per-instance metadata without changing its source.
-// Vz reads it from the immutable virtiofs lower layer; HVI reads it from the
-// instance's APFS clone before that clone is mounted as the writable root.
-func containerHosts(rootfsDir string, entries []string) (string, error) {
-	var out strings.Builder
-	// Read through an os.Root: /etc/hosts is a file the image ships and may be
-	// a symlink of its choosing, and following an absolute one would copy a
-	// host file -- an ssh key, a shell profile -- into the guest's /etc/hosts.
-	// A rootfs of "" means there is no metadata source for this instance.
-	if data, err := readFromRootfs(rootfsDir, "etc/hosts"); err == nil {
-		out.Write(data)
-		if len(data) > 0 && data[len(data)-1] != '\n' {
-			out.WriteByte('\n')
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return "", fmt.Errorf("read container /etc/hosts: %w", err)
-	}
-	for _, entry := range entries {
-		idx := strings.IndexAny(entry, ":=")
-		if idx <= 0 || idx == len(entry)-1 {
-			return "", fmt.Errorf("invalid --add-host entry %q, expected host:ip", entry)
-		}
-		host, ip := entry[:idx], entry[idx+1:]
-		if net.ParseIP(ip) == nil {
-			return "", fmt.Errorf("invalid --add-host entry %q: %q is not an IP address", entry, ip)
-		}
-		fmt.Fprintf(&out, "%s\t%s\n", ip, host)
-	}
-	return out.String(), nil
-}
-
 // launchVMM starts the assembled VMM command line, records the instance
 // state, discovers the guest IP, and in foreground mode holds the terminal
 // until the VMM exits. Shared by run and restore. The returned bool reports
@@ -2609,7 +2301,7 @@ func launchVMM(ctx context.Context, cmd *cli.Command, s *store.Store, state *sto
 	// tty canonical double-echoes every keystroke and garbles interactive
 	// sessions. (QEMU's stdio chardev sets raw mode itself.) ISIG stays on
 	// so Ctrl-C still stops the VM, matching the QEMU backend.
-	var origTermios *syscall.Termios
+	var origTermios *termState
 	if !detach {
 		// Once the VMM's process group owns the terminal, this process is a
 		// background process: touching the tty (the termios restore below,
@@ -2839,124 +2531,6 @@ func launchVMM(ctx context.Context, cmd *cli.Command, s *store.Store, state *sto
 	case err := <-waitDone:
 		return finish(err)
 	}
-}
-
-// cachedDigest looks up a locally cached image by tag, by store digest or by a
-// reference that pins a digest. See store.ImageMetadata.Answers for how each
-// is matched.
-//
-// A metadata hit only counts if the unpacked rootfs is there too. An
-// interrupted pull can leave image.json without one, and trusting the record
-// alone made every later run fail on a missing rootfs with no way out but
-// deleting the store by hand. Reporting an incomplete image as a miss lets the
-// caller re-pull and heal it.
-// A tag can match several stored images: pulling a republished tag adds a new
-// digest without retiring the old one. Directory order is meaningless there, so
-// take the most recently pulled match, which is the one the user last asked for.
-func cachedDigest(s *store.Store, ref, platform string) (string, bool) {
-	images, err := s.ListImages()
-	if err != nil {
-		return "", false
-	}
-	want := store.ParseReference(ref)
-	var best *store.ImageMetadata
-	for _, img := range images {
-		if !img.Answers(want) {
-			continue
-		}
-		// The store is digest-keyed so platform variants of a tag coexist;
-		// the lookup must honor that or an arm64 pull satisfies a later
-		// --platform linux/amd64 run. Entries from before the field existed
-		// were all pulled as the default platform, so they keep matching it.
-		entryPlatform := img.Platform
-		if entryPlatform == "" {
-			entryPlatform = ociclient.DefaultPlatform
-		}
-		if entryPlatform != platform {
-			continue
-		}
-		if !s.ImageComplete(img.Digest) {
-			// The rootfs is checked first because an interrupted pull leaves
-			// no layout stamp either, and reading the stamp first reported
-			// every half-written image as one an older hull had unpacked.
-			// Both are misses; only the diagnosis was wrong.
-			imageDir := filepath.Join(s.RootDir(), "images", img.Digest)
-			if fi, err := os.Stat(filepath.Join(imageDir, "rootfs")); err != nil || !fi.IsDir() {
-				log.Warnf("cached image %s is incomplete (no rootfs); re-pulling", img.Digest)
-			} else {
-				log.Warnf("cached image %s was unpacked by an older hull (layout %d, current %d), "+
-					"so it is missing the file ownership and setuid bits the guest needs; re-pulling",
-					img.Digest, store.ReadUnpackSchema(imageDir), store.UnpackSchema)
-			}
-			continue
-		}
-		if best == nil || img.PulledAt.After(best.PulledAt) {
-			best = img
-		}
-	}
-	if best == nil {
-		return "", false
-	}
-	return best.Digest, true
-}
-
-// resolveImageDigest gets the image digest, pulling according to policy.
-//
-// Note what "missing" means for a tag: a tag is a moving target, and a cached
-// entry for it is whatever that tag pointed at when it was first pulled. We do
-// not re-resolve it, so a republished tag is never picked up. That is docker's
-// behaviour too, and --pull=always is the way out of it. Anything that must
-// track a tag (CI, a wrapper that should follow releases) should say so.
-func resolveImageDigest(ctx context.Context, client *ociclient.Client, s *store.Store, ref, policy, platform string) (string, error) {
-	if policy != pullAlways {
-		if digest, ok := cachedDigest(s, ref, platform); ok {
-			return digest, nil
-		}
-		if policy == pullNever {
-			return "", fmt.Errorf("image %s is not cached and --pull=never was given", ref)
-		}
-	}
-
-	// Pull the image
-	result, err := client.PullPlatform(ctx, ref, platform)
-	if err != nil {
-		// Go 1.26.4's signal cancellation cause, returned by net/http, does
-		// not match context.Canceled. Preserve both the context error and
-		// the underlying pull error for callers on every supported version.
-		if ctxErr := ctx.Err(); ctxErr != nil && !errors.Is(err, ctxErr) {
-			err = fmt.Errorf("%w: %w", ctxErr, err)
-		}
-		return "", fmt.Errorf("failed to pull image %s: %w", ref, err)
-	}
-
-	return result.Digest, nil
-}
-
-// generateMAC returns a random MAC (QEMU's traditional 52:54:00 prefix)
-// that no other stored instance is using. Discovery is keyed by MAC, so a
-// collision would make one instance silently record another's DHCP lease;
-// random octets with a uniqueness check beat the previous name-hash scheme,
-// whose 24-bit space made collisions consequential and undiagnosable.
-func generateMAC(s *store.Store) (string, error) {
-	inUse := map[string]bool{}
-	if instances, err := s.ListInstances(); err == nil {
-		for _, st := range instances {
-			if st.MAC != "" {
-				inUse[st.MAC] = true
-			}
-		}
-	}
-	for attempt := 0; attempt < 32; attempt++ {
-		var b [3]byte
-		if _, err := rand.Read(b[:]); err != nil {
-			return "", fmt.Errorf("failed to generate MAC: %w", err)
-		}
-		mac := fmt.Sprintf("52:54:00:%02x:%02x:%02x", b[0], b[1], b[2])
-		if !inUse[mac] {
-			return mac, nil
-		}
-	}
-	return "", errors.New("could not find an unused MAC address")
 }
 
 // dirSizeBytes returns the total size of all files in a directory tree.

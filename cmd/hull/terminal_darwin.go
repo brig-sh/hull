@@ -7,7 +7,11 @@ import (
 	"unsafe"
 )
 
-func getTermios(fd int) (*syscall.Termios, error) {
+// termState is a terminal's saved state, which restoreTerminal puts back.
+// On macOS it is the termios of the descriptor.
+type termState = syscall.Termios
+
+func getTermios(fd int) (*termState, error) {
 	var t syscall.Termios
 	_, _, errno := syscall.Syscall6(syscall.SYS_IOCTL, uintptr(fd),
 		uintptr(syscall.TIOCGETA), uintptr(unsafe.Pointer(&t)), 0, 0, 0)
@@ -17,7 +21,7 @@ func getTermios(fd int) (*syscall.Termios, error) {
 	return &t, nil
 }
 
-func restoreTerminal(t *syscall.Termios) {
+func restoreTerminal(t *termState) {
 	if t == nil {
 		return
 	}
@@ -26,7 +30,7 @@ func restoreTerminal(t *syscall.Termios) {
 }
 
 // setTermios applies t to stdin.
-func setTermios(t *syscall.Termios) {
+func setTermios(t *termState) {
 	if t == nil {
 		return
 	}
@@ -36,7 +40,7 @@ func setTermios(t *syscall.Termios) {
 
 // makeRawTerminal puts fd into raw mode (cfmakeraw semantics) and returns
 // the original state for restoreTerminal.
-func makeRawTerminal(fd int) (*syscall.Termios, error) {
+func makeRawTerminal(fd int) (*termState, error) {
 	orig, err := getTermios(fd)
 	if err != nil {
 		return nil, err

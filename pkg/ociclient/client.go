@@ -36,6 +36,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/crane"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
+	"github.com/sirupsen/logrus"
 )
 
 // indexPlatforms lists the os/arch[/variant] entries of an image index, sorted,
@@ -75,6 +76,8 @@ func printablePlatformField(s string) string {
 	}
 	return strconv.QuoteToASCII(s)
 }
+
+var log = logrus.WithField("subsystem", "ociclient")
 
 // Client provides OCI image operations
 type Client struct {
@@ -127,11 +130,6 @@ func registryTransport() crane.Option {
 	return crane.WithTransport(t)
 }
 
-// DefaultPlatform is the pull platform when the caller does not ask for
-// one: native arm64, the right answer for everything except the Rosetta
-// path (an amd64 rootfs translated under an arm64 kernel).
-const DefaultPlatform = "linux/arm64"
-
 // Pull fetches an OCI image from a registry and stores it locally,
 // selecting the default (native arm64) platform.
 func (c *Client) Pull(ctx context.Context, ref string) (*PullResult, error) {
@@ -143,6 +141,9 @@ func (c *Client) Pull(ctx context.Context, ref string) (*PullResult, error) {
 func (c *Client) PullPlatform(ctx context.Context, ref, platformStr string) (*PullResult, error) {
 	p, err := imageplatform.Parse(platformStr)
 	if err != nil {
+		return nil, err
+	}
+	if err := canMaterialize(); err != nil {
 		return nil, err
 	}
 	platform := crane.WithPlatform(&v1.Platform{OS: p.OS, Architecture: p.Architecture, Variant: p.Variant})
@@ -324,11 +325,9 @@ func (c *Client) PullPlatform(ctx context.Context, ref, platformStr string) (*Pu
 		}
 	}()
 
-	prog := newProgress(c.Quiet, len(layers), totalSize)
-	if err := UnpackLayers(layers, filepath.Join(tmpDir, "rootfs"), prog); err != nil {
-		return nil, fmt.Errorf("failed to unpack layers: %w", err)
+	if err := c.materializeImage(tmpDir, layers, totalSize); err != nil {
+		return nil, err
 	}
-	prog.done()
 	if err := storeImageConfig(tmpDir, config); err != nil {
 		return nil, fmt.Errorf("failed to store image config: %w", err)
 	}
@@ -338,16 +337,6 @@ func (c *Client) PullPlatform(ctx context.Context, ref, platformStr string) (*Pu
 	// the store permanently.
 	if err := store.WriteImageMetadata(tmpDir, metadata); err != nil {
 		return nil, fmt.Errorf("failed to write image metadata: %w", err)
-	}
-	// Stamp the layout version alongside the metadata, so this rootfs is
-	// published with the schema it was actually written by.
-	if err := store.WriteUnpackSchema(tmpDir); err != nil {
-		return nil, fmt.Errorf("failed to stamp the unpack schema: %w", err)
-	}
-	// And the size of the tree it was published with, so a later pull can tell
-	// whether it is still all there.
-	if err := store.WriteRootfsEntries(tmpDir); err != nil {
-		return nil, fmt.Errorf("failed to record the rootfs entry count: %w", err)
 	}
 
 	// An instance may have started on the image while the layers were

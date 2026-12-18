@@ -21,7 +21,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/brig-sh/hull/pkg/store"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/opencontainers/runtime-spec/specs-go"
 )
@@ -64,21 +63,8 @@ func (c *Client) GenerateBundle(bundleDir, imageDigest string, imgConfig *v1.Con
 		return fmt.Errorf("failed to create bundle directory: %w", err)
 	}
 
-	// Create rootfs symlink to the image rootfs
-	rootfsLink := filepath.Join(bundleDir, "rootfs")
-	// rootfs may be a clone of the image rather than a link to it, with the
-	// image's read-only directories.
-	if err := store.RemoveTree(rootfsLink); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("failed to remove existing rootfs symlink: %w", err)
-	}
-
-	// Use absolute symlink to the image rootfs directory
-	// Use digest as-is since it's stored exactly as returned (with "sha256:" prefix if present)
-	storeRoot := c.store.RootDir()
-	absTarget := filepath.Join(storeRoot, "images", imageDigest, "rootfs")
-
-	if err := os.Symlink(absTarget, rootfsLink); err != nil {
-		return fmt.Errorf("failed to create rootfs symlink: %w", err)
+	if err := c.linkBundleRootfs(bundleDir, imageDigest); err != nil {
+		return err
 	}
 
 	// Create OCI runtime spec

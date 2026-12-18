@@ -126,7 +126,7 @@ func Ref() string {
 	if r := os.Getenv("HULL_BOOT_ASSETS_REF"); r != "" {
 		return r
 	}
-	return fmt.Sprintf("%s:%s-%s-%s", DefaultRepo, BundleVersion, runtime.GOOS, runtime.GOARCH)
+	return fmt.Sprintf("%s:%s-%s-%s", DefaultRepo, BundleVersion, refOS, runtime.GOARCH)
 }
 
 // CachedRef is the reference the cached bundle was fetched from, as its

@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+//go:build linux || darwin
+
 // Package procinit is hull's init, the first process of a process instance.
 // It starts the instance's command, reaps the processes left under it,
 // forwards signals to the command's process group and exits with the

@@ -17,6 +17,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -77,7 +78,7 @@ func validateGuestPath(guestPath string) error {
 	}
 	// A share mounted over / would hide the guest's whole root, as docker
 	// refuses a mount whose destination is /.
-	if filepath.Clean(guestPath) == "/" {
+	if path.Clean(guestPath) == "/" {
 		return fmt.Errorf("guest path %q is the guest's root, which a share cannot replace", guestPath)
 	}
 	return nil
@@ -88,7 +89,7 @@ func validateGuestPath(guestPath string) error {
 // docker refuses as a duplicate mount point. Paths are compared clean, so
 // /mnt and /mnt/ are one.
 func claimGuestPath(taken map[string]bool, guestPath string) error {
-	path := filepath.Clean(guestPath)
+	path := path.Clean(guestPath)
 	if taken[path] {
 		return fmt.Errorf("guest path %s is shared twice: two shares cannot be mounted at one path", path)
 	}
