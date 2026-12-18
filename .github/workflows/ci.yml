@@ -324,6 +324,35 @@ jobs:
         timeout-minutes: 30
         run: go test -count=1 -race -timeout=20m ./...
 
+      # A -race test binary is dynamic, so the live tests of hull's init and
+      # --exec-host, which bind the test binary into a busybox container,
+      # skip in the step above, and a default process run falls back to
+      # --init none. This builds cmd/hull's tests static, without -race, and
+      # runs those tests and the user namespace ones against the same daemon.
+      # With HULL_TEST_REQUIRE_CONTAINERD set and a static binary, such a test
+      # fails rather than skips. The job's user gets a subordinate id range
+      # when the runner has none, which a user namespace needs.
+      - name: Live process tests (static binary)
+        timeout-minutes: 20
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          set -euo pipefail
+          user=$(id -un)
+          for f in /etc/subuid /etc/subgid; do
+            grep -q "^${user}:" "$f" 2>/dev/null || echo "${user}:200000:65536" | sudo tee -a "$f" > /dev/null
+          done
+          go test -c -o "$RUNNER_TEMP/hull-static.test" ./cmd/hull
+          cd cmd/hull
+          "$RUNNER_TEMP/hull-static.test" -test.count=1 -test.timeout=20m -test.v \
+            -test.run '^Test(RunProcessNoCommandStaysUp|RunProcessInitReapsExecOrphans|StopProcessInitPrompt|RunProcessInitExecFailureFailsRun|RunProcessExecHost.*|RunProcessUsernsIdentity|RunProcessUsernsShares|RunProcessUsernsExecRoot|RunProcessUsernsInspect)$' \
+            | tee "$RUNNER_TEMP/hull-static.log"
+          if grep -q '^--- SKIP' "$RUNNER_TEMP/hull-static.log"; then
+            echo "a live process test skipped:" >&2
+            grep '^--- SKIP' "$RUNNER_TEMP/hull-static.log" >&2
+            exit 1
+          fi
+
       - name: containerd log
         if: failure()
         run: cat "$RUNNER_TEMP/containerd/containerd.log" || true
