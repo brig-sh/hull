@@ -3,12 +3,12 @@ module github.com/brig-sh/hull/internal/urunckeys
 go 1.26.11
 
 // The urunc the brig-standalone-linux bundle has to ship with this hull:
-// the brig branch of NOFireAI/urunc_fork at c8f3380, which
+// the brig branch of NOFireAI/urunc_fork at 95438a5, which
 // keeps the module path github.com/urunc-dev/urunc. The require names that
 // commit, as the bundle's build-bundle.sh reads it, and the replace takes
 // the module from the fork. It is the only urunc hull requires: the root module no
 // longer imports it. Move it with the bundle.
-require github.com/urunc-dev/urunc v0.8.2-0.20261213000500-c8f33802c36b
+require github.com/urunc-dev/urunc v0.8.2-0.20261218080620-95438a544c85
 
 require (
 	cyphar.com/go-pathrs v0.2.6 // indirect
@@ -66,4 +66,4 @@ require (
 	google.golang.org/protobuf v1.36.12 // indirect
 )
 
-replace github.com/urunc-dev/urunc => github.com/NOFireAI/urunc_fork v0.8.2-0.20261213000500-c8f33802c36b
+replace github.com/urunc-dev/urunc => github.com/NOFireAI/urunc_fork v0.8.2-0.20261218080620-95438a544c85
