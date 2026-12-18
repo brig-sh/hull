@@ -24,11 +24,12 @@ Sharing a gateway shares the policy, in both directions. `hull run
 set of guests that are one unit of trust. It does not suit two agents that must
 not reach the same things: put those on separate gateways.
 
-**`hull compose` cannot apply an egress policy.** Only `hull network-gateway`
-accepts the egress flags. `hull run` has none, and the gateway that
-`hull compose up` starts for a project is given none, so **a compose project's
-gateway is always unfiltered.** To filter, start a gateway yourself with a
-policy and join it with `hull run --net shared --gateway-sock`.
+**`hull compose up` takes the same egress flags** and starts the project's
+gateway with them, so every service of the project answers to that one
+policy. Without `--egress-default` a project's gateway is unfiltered. `hull
+run` has no egress flags: to filter a single microVM, start a gateway
+yourself with a policy and join it with `hull run --net shared
+--gateway-sock`.
 
 Per-sandbox networks are brig-sh/brig#15.
 
@@ -90,7 +91,8 @@ listing that fails keeps the last one that did not. This applies to VM guests
 and to Linux process instances on a tap, as it does to the proxy below, which
 lists them on each check. A microVM that reached a service on the host's LAN
 address before needs a rule now, for example
-`--egress-allow cidr=192.168.1.20/32`.
+`--egress-allow cidr=192.168.1.20/32`, given to the gateway, or to
+`hull compose up` for a project's services.
 
 ## How a rule is matched
 

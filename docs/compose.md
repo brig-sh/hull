@@ -15,7 +15,8 @@ reference for what ships today.
 ```
 hull compose [-f FILE] [-p NAME] [--env-file FILE]... [--profile NAME]... COMMAND
 
-hull compose up [-d] [--subnet CIDR] [SERVICE...]
+hull compose up [-d] [--subnet CIDR] [--egress-default allow|deny] [--egress-allow RULE]...
+                [--egress-deny RULE]... [--egress-refresh DUR] [SERVICE...]
 hull compose down [-v|--volumes]
 hull compose ps
 hull compose logs [-f] [SERVICE]
@@ -36,6 +37,9 @@ hull compose top
  Repeatable; `*` activates every profile. See [Profiles](#profiles).
 - `up` always runs detached (`-d` is accepted for compatibility).
  `--subnet` sets the project's virtual network (default `10.87.0.0/24`).
+ The `--egress-*` flags are the gateway's egress policy, as
+ [`network-egress.md`](./network-egress.md) describes them; without
+ `--egress-default` egress is unfiltered.
  Naming services starts those and their dependencies only. Ctrl-C during
  `up` tears down whatever was created.
 - `down` stops and removes every service and the gateway; `--volumes` also
@@ -62,7 +66,12 @@ each service a static IP on the subnet (gateway at `.1`, services from
 - **name resolution**: every service name is both a DNS A record on the
  gateway *and* an `/etc/hosts` entry in every guest, so `http://db:5432`
  works whether the guest resolves via DNS or hosts;
-- **NAT egress** to the outside world;
+- **NAT egress** to the outside world, under the policy `up` was given. An
+ address of one of the host's own interfaces is refused unless an
+ `--egress-allow cidr=` rule narrower than `/0` names it, so
+ a service that reaches a database on the host at `192.168.1.20` needs
+ `--egress-allow cidr=192.168.1.20/32` (with `--egress-default allow` to
+ leave the rest open);
 - **host port forwards** from `ports:`.
 
 One host address carries one service. Two services publishing `8080:80` claim

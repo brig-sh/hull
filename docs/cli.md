@@ -254,7 +254,7 @@ own -- the store's sparse image only shrinks under `hull store compact`. See
 
 | Subcommand | Flags |
 |---|---|
-| `up` | `--detach`, `-d` (accepted for compatibility; `up` always detaches); `--subnet <cidr>`, default `10.87.0.0/24` |
+| `up` | `--detach`, `-d` (accepted for compatibility; `up` always detaches); `--subnet <cidr>`, default `10.87.0.0/24`; `--egress-default`, `--egress-allow`, `--egress-deny` and `--egress-refresh`, the project gateway's egress policy, as `hull network-gateway` takes them |
 | `down` | `--volumes`, `-v` also delete named volumes |
 | `ps` | none |
 | `logs` | `--follow`, `-f`, for a single service |

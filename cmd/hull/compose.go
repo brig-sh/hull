@@ -464,6 +464,13 @@ func composeCommand() *cli.Command {
 				Flags: []cli.Flag{
 					&cli.BoolFlag{Name: "detach", Aliases: []string{"d"}, Usage: "accepted for compatibility; up always detaches"},
 					&cli.StringFlag{Name: "subnet", Value: "10.87.0.0/24", Usage: "virtual subnet for the project network"},
+					// The project's gateway takes these as hull
+					// network-gateway does: a policy belongs to the
+					// gateway, so every service answers to it.
+					&cli.StringFlag{Name: "egress-default", Usage: "verdict for a connection no egress rule matches, allow or deny; without it egress is unfiltered"},
+					&cli.StringSliceFlag{Name: "egress-allow", Usage: "egress allow rule, host=<glob> or cidr=<cidr> (repeatable)"},
+					&cli.StringSliceFlag{Name: "egress-deny", Usage: "egress deny rule, host=<glob> or cidr=<cidr> (repeatable)"},
+					&cli.DurationFlag{Name: "egress-refresh", Value: egressRefreshDefault, Usage: "how often to re-resolve the named hosts in the egress rules; 0 disables"},
 				},
 				Action: composeUp,
 			},
@@ -1092,6 +1099,12 @@ func composeUp(ctx context.Context, cmd *cli.Command) error {
 	if _, err := loadProject(s, project); err == nil {
 		return fmt.Errorf("project %q is already up (run 'compose down' first)", project)
 	}
+	// A policy the gateway would refuse is refused here, before anything
+	// is created, rather than as a gateway that never comes up.
+	egressArgs, err := composeEgressArgs(cmd)
+	if err != nil {
+		return err
+	}
 
 	// Named volumes: create the managed directories up front so every
 	// service (and a later 'down --volumes') sees the same set. Contents
@@ -1154,7 +1167,7 @@ func composeUp(ctx context.Context, cmd *cli.Command) error {
 		dnsRecords = append(dnsRecords, name+"="+ip)
 	}
 	sort.Strings(dnsRecords)
-	gatewayPID, err := startGatewayDaemon(cmd, s, project, gatewaySock, gatewayAPI, subnet, gatewayAddr, forwards, dnsRecords)
+	gatewayPID, err := startGatewayDaemon(cmd, s, project, gatewaySock, gatewayAPI, subnet, gatewayAddr, forwards, dnsRecords, egressArgs)
 	if err != nil {
 		return err
 	}
@@ -1787,9 +1800,36 @@ func mappingScalar(n *yaml.Node, key string) string {
 	return ""
 }
 
+// composeEgressArgs returns the network-gateway flags that carry up's egress
+// policy to the project's gateway, after parsing them as the gateway will,
+// so a policy the gateway would refuse is refused before up creates
+// anything. It returns none when up was given no policy.
+func composeEgressArgs(cmd *cli.Command) ([]string, error) {
+	def := cmd.String("egress-default")
+	allow, deny := cmd.StringSlice("egress-allow"), cmd.StringSlice("egress-deny")
+	if _, err := netgw.ParseEgressPolicy(def, allow, deny); err != nil {
+		return nil, err
+	}
+	var args []string
+	if def != "" {
+		args = append(args, "--egress-default", def)
+	}
+	for _, r := range allow {
+		args = append(args, "--egress-allow", r)
+	}
+	for _, r := range deny {
+		args = append(args, "--egress-deny", r)
+	}
+	if cmd.IsSet("egress-refresh") {
+		args = append(args, "--egress-refresh", cmd.Duration("egress-refresh").String())
+	}
+	return args, nil
+}
+
 // startGatewayDaemon spawns this binary's hidden network-gateway command as
 // a detached daemon and waits for its control socket to appear.
-func startGatewayDaemon(cmd *cli.Command, s *store.Store, project, sockPath, apiPath, subnet, gatewayAddr string, forwards, dnsRecords []string) (int, error) {
+func startGatewayDaemon(cmd *cli.Command, s *store.Store, project, sockPath, apiPath, subnet, gatewayAddr string,
+	forwards, dnsRecords, egressArgs []string) (int, error) {
 	if err := os.MkdirAll(filepath.Dir(sockPath), 0700); err != nil {
 		return 0, err
 	}
@@ -1813,6 +1853,7 @@ func startGatewayDaemon(cmd *cli.Command, s *store.Store, project, sockPath, api
 	for _, r := range dnsRecords {
 		args = append(args, "--host", r)
 	}
+	args = append(args, egressArgs...)
 	logFile, err := os.OpenFile(filepath.Join(filepath.Dir(sockPath), project+".gateway.log"),
 		os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
 	if err != nil {
