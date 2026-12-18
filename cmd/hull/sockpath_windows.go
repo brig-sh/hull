@@ -21,3 +21,7 @@ import "golang.org/x/sys/windows"
 // unixSocketPathMax is the longest AF_UNIX socket path Windows binds: the
 // sun_path array of afunix.h, 108 bytes, less its terminating NUL.
 const unixSocketPathMax = len(windows.RawSockaddrUnix{}.Path) - 1
+
+// probeSocketPath is an absolute socket path for the capability probe, which
+// parses it and never creates it.
+const probeSocketPath = `C:\divert.sock`

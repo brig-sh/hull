@@ -109,7 +109,7 @@ func newApp() *cli.Command {
 			assetsCommand(),
 			notPortedCommand("store", "manage the volume the store lives on"),
 			notPortedCommand("compose", "run multi-service compose files"),
-			notPortedCommand("network-gateway", "run the user-mode network gateway"),
+			networkGatewayCommand(),
 			notPortedCommand("telemetry", "control anonymous usage and crash telemetry"),
 			versionCommand(),
 			ctrlEventCommand(),

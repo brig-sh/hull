@@ -38,11 +38,12 @@ type echoServer struct {
 	accepted atomic.Int64
 }
 
-// hostIPv4 is a non-loopback address of this machine. The netstack drops a
-// packet addressed to 127.0.0.0/8 arriving on a NIC that is not the loopback,
-// the same martian check a kernel makes, so the far end of these tests cannot
-// live on localhost. A link-local address is skipped too: the gateway never
-// dials 169.254.0.0/16, and a host can carry one on lo.
+// hostIPv4 is a non-loopback address of this machine that a listener can bind.
+// The netstack drops a packet addressed to 127.0.0.0/8 arriving on a NIC that
+// is not the loopback, the same martian check a kernel makes, so the far end of
+// these tests cannot live on localhost. Link-local addresses are passed over,
+// and so is any address a bind refuses: a laptop often has a disconnected or
+// virtual adapter whose address cannot be bound.
 func hostIPv4(t *testing.T) string {
 	t.Helper()
 	addrs, err := net.InterfaceAddrs()
@@ -54,6 +55,11 @@ func hostIPv4(t *testing.T) string {
 		if !ok || ipnet.IP.IsLoopback() || ipnet.IP.IsLinkLocalUnicast() || ipnet.IP.To4() == nil {
 			continue
 		}
+		ln, err := net.Listen("tcp", net.JoinHostPort(ipnet.IP.String(), "0"))
+		if err != nil {
+			continue
+		}
+		_ = ln.Close()
 		return ipnet.IP.String()
 	}
 	t.Skip("this host has no non-loopback IPv4 address to put the far end of the test on")

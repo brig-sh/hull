@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//go:build darwin || linux
+//go:build darwin || linux || windows
 
 package main
 
@@ -38,10 +38,10 @@ func TestGatewayRefusesBadDiverts(t *testing.T) {
 		want string
 	}{
 		{"relative socket", []string{"--divert", "api.example.com:443=divert.sock"}, "must be absolute"},
-		{"port out of range", []string{"--divert", "api.example.com:70000=/tmp/d.sock"}, "not in 1-65535"},
-		{"no port", []string{"--divert", "api.example.com=/tmp/d.sock"}, "expected host:port=socket"},
-		{"duplicate", []string{"--divert", "api.example.com:443=/tmp/a.sock", "--divert", "api.example.com:443=/tmp/b.sock"}, "diverted twice"},
-		{"socket path too long", []string{"--divert", "api.example.com:443=/" + strings.Repeat("d", 200)}, "pass a shorter --divert socket path"},
+		{"port out of range", []string{"--divert", "api.example.com:70000=" + testAbsDir + "d.sock"}, "not in 1-65535"},
+		{"no port", []string{"--divert", "api.example.com=" + testAbsDir + "d.sock"}, "expected host:port=socket"},
+		{"duplicate", []string{"--divert", "api.example.com:443=" + testAbsDir + "a.sock", "--divert", "api.example.com:443=" + testAbsDir + "b.sock"}, "diverted twice"},
+		{"socket path too long", []string{"--divert", "api.example.com:443=" + testAbsDir + strings.Repeat("d", 200)}, "pass a shorter --divert socket path"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

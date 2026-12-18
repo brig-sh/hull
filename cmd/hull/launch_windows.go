@@ -226,6 +226,30 @@ func launchVMM(ctx context.Context, cmd *cli.Command, s *store.Store, state *sto
 		log.WithError(err).Warn("failed to save instance state")
 	}
 
+	// Behind a gateway the address is static and known now. Record it, and
+	// check that the guest agreed, because nothing else does: a guest that
+	// ignores the address and asks for a lease comes up healthy at the wrong
+	// one. A guest that agreed never asks the gateway for anything, so the
+	// wait is paid in full on the good path: a foreground run spends it in
+	// the background, and a detached one only when asked to with --wait-ip.
+	if cidr := cmd.String("gateway-cidr"); cidr != "" {
+		if addr, _, _, err := gatewayNetConfig(cidr); err == nil {
+			recordInstanceIP(s, state.ID, addr)
+			state.IP = addr // so the later saves of state keep it
+			apiSock := gatewayAPISock(cmd.String("gateway-sock"))
+			if !detach {
+				go warnOnLeaseMismatch(apiSock, state.MAC, addr, 15*time.Second)
+			} else if cmd.Bool("wait-ip") {
+				if _, err := os.Stat(apiSock); err != nil {
+					log.Warnf("--wait-ip cannot check the guest's lease: no gateway API socket at %s. "+
+						"Start the gateway with --api %s, the name hull run looks for", apiSock, apiSock)
+				} else {
+					warnOnLeaseMismatchContext(ctx, apiSock, state.MAC, addr, 5*time.Second)
+				}
+			}
+		}
+	}
+
 	finish := func(waitErr error) (bool, error) {
 		state.Status = "stopped"
 		state.PID = 0

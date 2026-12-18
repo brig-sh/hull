@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//go:build darwin || linux
+//go:build darwin || linux || windows
 
 package main
 
@@ -112,7 +112,7 @@ func TestCapabilitiesDropWithTheFlag(t *testing.T) {
 // second as diverted twice; one that does not refuses the first as
 // link-local. Either way it stops before it starts anything.
 func TestDivertLinkLocalAgreesWithTheGateway(t *testing.T) {
-	divert := "169.254.170.2:80=/tmp/hull-capability-probe.sock"
+	divert := "169.254.170.2:80=" + testAbsDir + "hull-capability-probe.sock"
 	err := runGatewayCommand(t, "--divert", divert, "--divert", divert)
 	if err == nil {
 		t.Fatal("the gateway started with the same divert given twice")

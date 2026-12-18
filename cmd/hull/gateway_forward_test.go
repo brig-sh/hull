@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//go:build darwin || linux
+//go:build darwin || linux || windows
 
 package main
 
@@ -278,7 +278,7 @@ func unixPair(t *testing.T) (client, gw net.Conn) {
 	t.Helper()
 	// A unix socket path is capped at 104 bytes on macOS, which t.TempDir's
 	// test-named directories exceed.
-	dir, err := os.MkdirTemp("/tmp", "hull-member-")
+	dir, err := os.MkdirTemp(testTmpBase, "hull-member-")
 	if err != nil {
 		t.Fatal(err)
 	}

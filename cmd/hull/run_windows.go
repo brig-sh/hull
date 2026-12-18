@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -78,14 +79,21 @@ func runCommand() *cli.Command {
 			&cli.StringFlag{
 				Name:  "net",
 				Value: "none",
-				Usage: "network mode: only 'none' until the network gateway is ported",
+				Usage: "network mode: 'none' (default) or 'shared', which needs --gateway-sock and --gateway-cidr",
 			},
 			pullFlag(),
 			memFlag(),
 			cpusFlag(),
 			nameFlag(),
 			hostnameFlag(),
-			sharedDirFlag(),
+			&cli.StringSliceFlag{
+				Name: "shared-dir",
+				Usage: `share a host directory with the guest: C:\host\path:/guest/path[:ro|rw] (repeatable). ` +
+					`The host path is a drive path, a UNC path, ~ or a relative path; a ':' after the drive ` +
+					`letter is the drive's, and the guest path starts at the last other ':' followed by '/'. ` +
+					`A one-letter relative directory is written .\\a, or a:/w is read as drive a. ` +
+					`A host path with ':' (past the drive) or ',' is refused`,
+			},
 			envFdFlag(),
 			&cli.StringFlag{
 				Name:  "hypervisor",
@@ -108,15 +116,15 @@ func runCommand() *cli.Command {
 			},
 			&cli.BoolFlag{
 				Name:  "wait-ip",
-				Usage: "with --detach and a gateway, wait to check the guest took the address it was given",
+				Usage: "with --detach and --gateway-sock, wait to check the guest took the address it was given",
 			},
 			&cli.StringFlag{
 				Name:  "gateway-sock",
-				Usage: "join the user-mode network gateway at this control socket (not ported yet)",
+				Usage: "join the user-mode network gateway at this control socket; hvi connects to <socket>.qemu",
 			},
 			&cli.StringFlag{
 				Name:  "gateway-cidr",
-				Usage: "static guest CIDR on the gateway subnet (not ported yet)",
+				Usage: "static guest CIDR on the gateway subnet, e.g. 10.87.0.10/24 (requires --gateway-sock)",
 			},
 			&cli.StringFlag{
 				Name:  "platform",
@@ -184,20 +192,42 @@ func checkRunFlags(cmd *cli.Command) error {
 		return errors.New("hull run --no-boot-assets: a run on Windows boots the published boot assets, " +
 			"since no image carries a kernel there")
 	}
-	// The gateway and the share are the next piece of the port.
-	for _, name := range []string{"gateway-sock", "gateway-cidr", "wait-ip"} {
-		if cmd.IsSet(name) {
-			return errNotPorted("hull run --" + name + " (the network gateway)")
-		}
-	}
-	if net := cmd.String("net"); net != "none" {
-		return errNotPorted("hull run --net " + net + " (the network gateway)")
-	}
-	if cmd.IsSet("shared-dir") {
-		return errNotPorted("hull run --shared-dir (workspace shares)")
+	if err := checkNetworkFlags(cmd.String("net"), cmd.String("gateway-sock"), cmd.String("gateway-cidr")); err != nil {
+		return err
 	}
 	if !validPullPolicy(cmd.String("pull")) {
 		return fmt.Errorf("invalid --pull %q, expected missing, always or never", cmd.String("pull"))
+	}
+	return nil
+}
+
+// checkNetworkFlags holds the rules of the macOS build for the network flags:
+// the gateway's two flags come together, a guest with no network device
+// cannot join a gateway, and a shared network is the gateway's.
+func checkNetworkFlags(netMode, gatewaySock, gatewayCIDR string) error {
+	if (gatewaySock == "") != (gatewayCIDR == "") {
+		return errors.New("--gateway-sock and --gateway-cidr must be used together")
+	}
+	if netMode != "none" && netMode != "shared" {
+		return fmt.Errorf("invalid --net %q, expected none or shared", netMode)
+	}
+	if netMode == "none" && gatewaySock != "" {
+		return errors.New("--net none cannot be combined with --gateway-sock: one asks for no " +
+			"network device at all and the other attaches the guest to the gateway")
+	}
+	if netMode != "none" && gatewaySock == "" {
+		return fmt.Errorf("--net %s cannot work on the hvi hypervisor without the network gateway: "+
+			"hvi's built-in stack forwards no traffic, so the guest would take an address and "+
+			"reach nothing. Start a gateway and join it:\n"+
+			"    hull network-gateway --socket C:\\gw\\gw.sock --api C:\\gw\\gw.sock.api\n"+
+			"    hull run --net shared --gateway-sock C:\\gw\\gw.sock "+
+			"--gateway-cidr 10.87.0.10/24 ...\n"+
+			"Use --net none for a guest that needs no network", netMode)
+	}
+	if gatewayCIDR != "" {
+		if _, _, _, err := gatewayNetConfig(gatewayCIDR); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -224,6 +254,10 @@ func runInstance(ctx context.Context, cmd *cli.Command) error {
 	}
 	imageRef := args.First()
 	if err := checkRunFlags(cmd); err != nil {
+		return err
+	}
+	shares, err := windowsShares(cmd.StringSlice("shared-dir"))
+	if err != nil {
 		return err
 	}
 	if info, err := os.Stat(imageRef); err == nil && info.IsDir() {
@@ -263,6 +297,27 @@ func runInstance(ctx context.Context, cmd *cli.Command) error {
 	tsc, err := tscKHz()
 	if err != nil {
 		return err
+	}
+
+	// A gateway that is not up is reported now, with its socket's name,
+	// rather than as a connection failure in hvi's log. The probe connects
+	// and closes without a frame, which the gateway does not count as a
+	// member.
+	gatewaySock := cmd.String("gateway-sock")
+	gatewayQemuSock := ""
+	if gatewaySock != "" {
+		gatewayQemuSock = qemuGatewaySock(gatewaySock)
+		if err := checkUnixSocketPath("gateway", gatewayQemuSock); err != nil {
+			return err
+		}
+		if err := verifyGatewaySocket(gatewayQemuSock); err != nil {
+			return err
+		}
+		conn, err := net.DialTimeout("unix", gatewayQemuSock, 2*time.Second)
+		if err != nil {
+			return fmt.Errorf("failed to reach network gateway at %s: %w", gatewayQemuSock, err)
+		}
+		_ = conn.Close()
 	}
 
 	instanceName := cmd.String("name")
@@ -343,6 +398,10 @@ func runInstance(ctx context.Context, cmd *cli.Command) error {
 		Process     struct {
 			Args []string `json:"args"`
 			Env  []string `json:"env"`
+			User struct {
+				UID uint32 `json:"uid"`
+				GID uint32 `json:"gid"`
+			} `json:"user"`
 		} `json:"process"`
 	}
 	if err := json.Unmarshal(specData, &ociSpec); err != nil {
@@ -423,6 +482,39 @@ func runInstance(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 
+	// The guest's network: static behind the gateway, none otherwise.
+	var guestNet hvicmd.Net
+	resolver := ""
+	if cidr := cmd.String("gateway-cidr"); cidr != "" {
+		addr, gw, mask, err := gatewayNetConfig(cidr)
+		if err != nil {
+			return err
+		}
+		guestNet = hvicmd.Net{Address: addr, Gateway: gw, Mask: mask, DNS: gw}
+		if resolver, err = containerBootResolver(cidr); err != nil {
+			return err
+		}
+	}
+	// The static ip= names the host the initrd's /urunc-hostname does, after
+	// the same check.
+	guestNet.Hostname = initrdHostname(ociSpec.Hostname)
+	var fsShares []hvicmd.Share
+	var mounts strings.Builder
+	for _, sh := range shares {
+		mode := "rw"
+		if sh.readOnly {
+			mode = "ro"
+		}
+		fmt.Fprintf(&mounts, "%s\t%s\t%s\n", sh.tag, sh.guest, mode)
+		// The share is presented as owned by the image's user, as on macOS:
+		// otherwise it is root's, and an image whose user is anyone else
+		// cannot write it.
+		fsShares = append(fsShares, hvicmd.Share{
+			Tag: sh.tag, Path: sh.host, ReadOnly: sh.readOnly,
+			UID: ociSpec.Process.User.UID, GID: ociSpec.Process.User.GID,
+		})
+	}
+
 	hosts, err := containerHosts(ociclient.GuestFilesPath(s, imageDigest), cmd.StringSlice("add-host"))
 	if err != nil {
 		return err
@@ -435,6 +527,8 @@ func runInstance(ctx context.Context, cmd *cli.Command) error {
 		epoch:       strconv.FormatInt(time.Now().Unix(), 10) + "\n",
 		hosts:       hosts,
 		hostname:    ociSpec.Hostname,
+		mounts:      mounts.String(),
+		resolver:    resolver,
 	}); err != nil {
 		return err
 	}
@@ -449,10 +543,15 @@ func runInstance(ctx context.Context, cmd *cli.Command) error {
 		Initramfs: initrdPath,
 		MemMiB:    uint64(cmd.Int("mem")),
 		CPUs:      uint(cmd.Int("cpus")),
-		Cmdline: hvicmd.ContainerBootCmdline(guestConsole, hvicmd.Net{Hostname: initrdHostname(ociSpec.Hostname)},
+		Cmdline: hvicmd.ContainerBootCmdline(guestConsole, guestNet,
 			"tsc_early_khz="+strconv.FormatUint(tsc, 10)),
 		Disks:     []hvicmd.Disk{{Path: lower, ReadOnly: true}, {Path: upper}},
+		Shares:    fsShares,
 		AgentSock: agentSock,
+	}
+	if gatewaySock != "" {
+		boot.NetGateway = gatewayQemuSock
+		boot.NetMAC = mac
 	}
 	argv, err := boot.Args()
 	if err != nil {

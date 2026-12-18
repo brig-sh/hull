@@ -25,3 +25,7 @@ import (
 // Linux. Longer paths fail deep inside the VMM ("path must be shorter than
 // SUN_LEN") after the instance has been staged, so hull checks up front.
 const unixSocketPathMax = len(unix.RawSockaddrUnix{}.Path) - 1
+
+// probeSocketPath is an absolute socket path for the capability probe, which
+// parses it and never creates it.
+const probeSocketPath = "/divert.sock"

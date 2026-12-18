@@ -20,16 +20,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
-
-	"github.com/urfave/cli/v3"
 )
-
-func sharedDirFlag() cli.Flag {
-	return &cli.StringSliceFlag{
-		Name:  "shared-dir",
-		Usage: "share a host directory with the guest: /host/path:/guest/path[:ro|rw] (repeatable)",
-	}
-}
 
 // splitShareSpec pulls the optional access mode off a share and returns what
 // is left of it. Both flags come through here, so each carries its own name:
@@ -47,6 +38,78 @@ func splitShareSpec(flag, spec string) ([]string, bool, error) {
 		return parts[:2], false, nil
 	}
 	return nil, false, fmt.Errorf("invalid %s mode %q in %q (want ro or rw)", flag, parts[2], spec)
+}
+
+// windowsShareForm is the syntax of --shared-dir on Windows, for the help
+// text and the errors.
+const windowsShareForm = `C:\host\path:/guest/path[:ro|rw]`
+
+// splitWindowsShareSpec splits a Windows --shared-dir into its host path,
+// guest path and access mode. The pieces are separated by ':', and a drive
+// letter has one, so the split is by rule rather than by counting colons:
+//
+//   - A trailing ':ro' or ':rw' is the mode. A last ':' followed by anything
+//     other than '/' is taken to be one, and an unknown mode is an error.
+//   - A ':' at index 1 after a single ASCII letter is a drive prefix and
+//     never a separator. So 'C:/work' and 'C:\work' are a host path with no
+//     guest path, and a relative directory named with one letter has to be
+//     written '.\a', or 'a:/w' is read as drive a.
+//   - The rest is split at the last other ':' that is followed by '/', which
+//     starts the guest path. A guest path is a Linux path, so it starts with
+//     '/', and a host path has no ':' beyond its drive prefix.
+//
+// The guest path is checked here, so a share over the guest's root fails
+// the same wherever it is parsed. Whether the host path exists is not: that
+// takes the file system, and this function does not touch it.
+//
+// flag names the flag the spec came from, as splitShareSpec's does.
+func splitWindowsShareSpec(flag, spec string) (host, guest string, readOnly bool, err error) {
+	rest := spec
+	if i := strings.LastIndex(rest, ":"); i > 0 && !isDriveColon(rest, i) && !strings.HasPrefix(rest[i+1:], "/") {
+		switch mode := rest[i+1:]; mode {
+		case "ro":
+			readOnly = true
+		case "rw":
+		default:
+			return "", "", false, fmt.Errorf("invalid %s mode %q in %q (want ro or rw)", flag, mode, spec)
+		}
+		rest = rest[:i]
+	}
+	sep := -1
+	for i := len(rest) - 1; i >= 0; i-- {
+		if rest[i] == ':' && !isDriveColon(rest, i) && strings.HasPrefix(rest[i+1:], "/") {
+			sep = i
+			break
+		}
+	}
+	if sep < 0 {
+		return "", "", false, fmt.Errorf("invalid %s %q: no guest path; the form is %s", flag, spec, windowsShareForm)
+	}
+	host, guest = rest[:sep], rest[sep+1:]
+	if host == "" {
+		return "", "", false, fmt.Errorf("invalid %s %q: no host path; the form is %s", flag, spec, windowsShareForm)
+	}
+	for i := 0; i < len(host); i++ {
+		if host[i] == ':' && !isDriveColon(host, i) {
+			return "", "", false, fmt.Errorf("invalid %s %q: the host path %q has a ':' that is not "+
+				"the drive's; ':' separates the host path from the guest path, so a host path cannot contain one",
+				flag, spec, host)
+		}
+	}
+	if err := validateGuestPath(guest); err != nil {
+		return "", "", false, fmt.Errorf("invalid %s %q: %w", flag, spec, err)
+	}
+	return host, guest, readOnly, nil
+}
+
+// isDriveColon reports whether s[i] is the colon of a drive prefix: the
+// second character, after one ASCII letter.
+func isDriveColon(s string, i int) bool {
+	if i != 1 {
+		return false
+	}
+	c := s[0]
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
 }
 
 // resolveShareHost returns the directory a --shared-dir's host path names,

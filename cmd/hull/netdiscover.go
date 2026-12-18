@@ -26,8 +26,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/brig-sh/hull/pkg/store"
 )
 
 // dhcpdLeasesPath is where macOS's bootpd records vmnet DHCP leases.
@@ -109,23 +107,6 @@ func normalizeMAC(mac string) string {
 		}
 	}
 	return strings.Join(parts, ":")
-}
-
-// recordInstanceIP re-reads the instance state and stores the discovered IP.
-// Re-reading (instead of writing a captured copy) avoids clobbering status
-// changes made concurrently, e.g. a foreground run marking the instance
-// stopped while the discovery goroutine completes.
-func recordInstanceIP(s *store.Store, instanceName, ip string) {
-	state, err := s.GetInstance(instanceName)
-	if err != nil {
-		return
-	}
-	state.IP = ip
-	if err := s.SaveInstance(state); err != nil {
-		log.WithError(err).Debug("failed to record instance IP")
-		return
-	}
-	log.Debugf("Instance %s has IP %s", instanceName, ip)
 }
 
 // hostsEntryLines validates --add-host entries and renders them as the

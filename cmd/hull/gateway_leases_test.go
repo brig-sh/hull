@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//go:build darwin
+//go:build darwin || windows
 
 package main
 
@@ -41,7 +41,7 @@ func serveLeases(t *testing.T, leases map[string]string) string {
 	t.Helper()
 	// A unix socket path is capped at 104 bytes on macOS, which t.TempDir's
 	// test-named directories exceed.
-	dir, err := os.MkdirTemp("/tmp", "hull-lease-")
+	dir, err := os.MkdirTemp(testTmpBase, "hull-lease-")
 	if err != nil {
 		t.Fatalf("MkdirTemp: %v", err)
 	}

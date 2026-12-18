@@ -58,7 +58,7 @@ type gatewayCapabilities struct {
 // linkLocalDivert is the --divert the report asks the gateway's own parser
 // about. 169.254.169.254 is the metadata service, the address the link-local
 // reset exists for, so a parser that takes it takes the range.
-const linkLocalDivert = "169.254.169.254:80=/divert.sock"
+const linkLocalDivert = "169.254.169.254:80=" + probeSocketPath
 
 // gatewayCapabilitiesOf reads the capabilities of gw, a network-gateway
 // command. It parses one --divert value and starts nothing.

@@ -22,7 +22,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 
 	"github.com/containers/gvisor-tap-vsock/pkg/services/forwarder"
 	gvntypes "github.com/containers/gvisor-tap-vsock/pkg/types"
@@ -257,7 +256,7 @@ func (s *forwards) expose(f Forward) (Forward, error) {
 	// decides, and the refusal it gives for a port already held is the same
 	// answer the set gives for one this gateway holds.
 	if err := s.fw.Expose(protocolOf(f.Protocol), f.Local, f.Remote); err != nil {
-		if errors.Is(err, syscall.EADDRINUSE) {
+		if isAddrInUse(err) {
 			// Which holder, read from the set rather than assumed. The keys
 			// differ here by definition -- an identical address was refused
 			// above -- so the port can still be one of ours on another

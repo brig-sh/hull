@@ -33,41 +33,6 @@ import (
 // not a replacement bound at the same path.
 const gatewaySocketGreeting = "live-gateway"
 
-// shortSocketDir returns a directory whose paths fit in sun_path.
-//
-// Deliberately not t.TempDir(): TMPDIR on darwin is already 49 bytes before
-// the test name and the /001 element, and claimUnixSocket calls
-// checkUnixSocketPath first, so an over-long path would fail on length
-// before the dial policy is ever reached and every assertion below would
-// pass for the wrong reason. oneshot_prewarm_test.go:73 does the same thing
-// for the same reason.
-func shortSocketDir(t *testing.T) string {
-	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "hull-gw-")
-	if err != nil {
-		t.Fatalf("temp dir: %v", err)
-	}
-	t.Cleanup(func() {
-		// Restore search permission first: a case that denies it would
-		// otherwise leave a directory the cleanup cannot walk.
-		_ = os.Chmod(dir, 0o700)
-		_ = os.RemoveAll(dir)
-	})
-	return dir
-}
-
-// socketPath joins name onto dir and asserts up front that the result is a
-// path claimUnixSocket will actually try to dial, so a future TMPDIR change
-// fails loudly here instead of quietly turning these into length tests.
-func socketPath(t *testing.T, dir, name string) string {
-	t.Helper()
-	p := filepath.Join(dir, name)
-	if len(p) > unixSocketPathMax {
-		t.Fatalf("test socket path is %d bytes, over the %d-byte sun_path budget: %s", len(p), unixSocketPathMax, p)
-	}
-	return p
-}
-
 // serveGreeting answers every connection on l with gatewaySocketGreeting.
 func serveGreeting(l net.Listener) {
 	go func() {
@@ -97,27 +62,6 @@ func liveGatewaySocket(t *testing.T, path string) *net.UnixListener {
 	t.Cleanup(func() { _ = ul.Close() })
 	serveGreeting(ul)
 	return ul
-}
-
-// staleSocketFile leaves a socket file at path with no listener behind it:
-// what a crashed gateway leaves on disk. Dialling it is refused.
-func staleSocketFile(t *testing.T, path string) {
-	t.Helper()
-	l, err := net.Listen("unix", path)
-	if err != nil {
-		t.Fatalf("listen %s: %v", path, err)
-	}
-	ul, ok := l.(*net.UnixListener)
-	if !ok {
-		t.Fatalf("listener at %s is %T, want *net.UnixListener", path, l)
-	}
-	ul.SetUnlinkOnClose(false)
-	if err := ul.Close(); err != nil {
-		t.Fatalf("close %s: %v", path, err)
-	}
-	if _, err := os.Lstat(path); err != nil {
-		t.Fatalf("socket file must survive its listener for this case: %v", err)
-	}
 }
 
 // socketInode identifies the file at path. A path that is unlinked and then

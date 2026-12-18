@@ -40,7 +40,7 @@ var notPortedCases = []struct {
 	{[]string{"prune"}, "hull prune"},
 	{[]string{"store", "status"}, "hull store"},
 	{[]string{"compose", "up"}, "hull compose"},
-	{[]string{"network-gateway", "--socket", "x"}, "hull network-gateway"},
+	{[]string{"network-gateway", "--socket", "x", "--project", "p"}, "hull network-gateway --project (compose supervision)"},
 	{[]string{"telemetry", "status"}, "hull telemetry"},
 	{[]string{"--dnt", "version"}, "telemetry (--dnt)"},
 	{[]string{"--unattended", "version"}, "telemetry (--unattended)"},
@@ -55,7 +55,8 @@ func TestWindowsStubsNameWhatIsNotPorted(t *testing.T) {
 			continue
 		}
 		want := tc.name + " is not ported to Windows yet"
-		if err.Error() != want {
+		// A gateway flag is refused inside the command's own error.
+		if err.Error() != want && !strings.HasSuffix(err.Error(), ": "+want) {
 			t.Errorf("%v: error %q, want %q", tc.argv, err, want)
 		}
 	}
