@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//go:build darwin || linux
+//go:build darwin || linux || windows
 
 package main
 
@@ -68,7 +68,7 @@ func TestListenProxyGuardsIPv6Loopback(t *testing.T) {
 // When the port the kernel picks on 127.0.0.1 is taken on ::1, listenProxy
 // gives it back and takes another. The ::1 port is held by a real listener,
 // so the error is the one this system's socket layer returns for a taken
-// address.
+// address, WSAEADDRINUSE on Windows.
 func TestListenProxyRetriesATakenIPv6Port(t *testing.T) {
 	if !hasIPv6Loopback(t) {
 		t.Skip("no IPv6 loopback")

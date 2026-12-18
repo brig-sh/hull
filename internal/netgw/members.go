@@ -36,7 +36,7 @@ type Member struct {
 	// hook on Linux, as a process instance's is.
 	Transport string `json:"transport"`
 	// Name is the instance a "proxy" member serves, a process instance on
-	// macOS. Other transports leave it empty.
+	// macOS or Windows. Other transports leave it empty.
 	Name string `json:"name,omitempty"`
 	// Addr is the address a "proxy" member listens on. Other transports
 	// leave it empty.

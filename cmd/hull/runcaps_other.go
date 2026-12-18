@@ -24,7 +24,8 @@ func processUsernsCapability() bool { return false }
 // processProxyCapability reports whether a process instance of run joins a
 // gateway as a proxy member. initOK is the processInit capability: on macOS
 // hull's init holds the member, so a hull that cannot be the init refuses
-// every --gateway-sock run (resolveProcessInit).
+// every --gateway-sock run (resolveProcessInit). On Windows initOK is always
+// true.
 func processProxyCapability(run *cli.Command, initOK bool) bool {
 	return initOK && hasFlag(run, "gateway-sock") && hasFlag(run, "isolation")
 }

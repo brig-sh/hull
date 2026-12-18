@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//go:build darwin
+//go:build darwin || windows
 
 package main
 
@@ -38,7 +38,7 @@ func assertProcessProxyCaps(t *testing.T, wantInit bool) {
 	var got struct {
 		Capabilities struct {
 			Run *struct {
-				ProcessInit         bool `json:"processInit"`
+				ProcessInit   bool `json:"processInit"`
 				ProcessIdle         bool `json:"processIdle"`
 				ProcessIdleExecHost bool `json:"processIdleExecHost"`
 				ProcessUserns       bool `json:"processUserns"`

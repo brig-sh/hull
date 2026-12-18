@@ -106,7 +106,7 @@ func TestParseInitMode(t *testing.T) {
 // --idle is refused with a command after the image, with arguments for an
 // --exec-host binary, and with an --init that does not run hull's init. An
 // --exec-host binary is taken: on Linux with the image after it, on macOS
-// with nothing after it. Without --idle nothing is checked.
+// and Windows with nothing after it. Without --idle nothing is checked.
 func TestCheckIdle(t *testing.T) {
 	idleExecHost := []string{"--idle", "--exec-host", "/bin/true"}
 	execHostArgs := "--idle runs no command, and the run gives the --exec-host binary arguments: "

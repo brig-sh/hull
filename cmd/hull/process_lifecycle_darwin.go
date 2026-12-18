@@ -242,6 +242,14 @@ func lockProcessStart(s *store.Store, id string) (func(), error) {
 	return func() { _ = f.Close() }, nil
 }
 
+// releaseProcessInstance undoes what the run did outside the instance's
+// directory before rm removes it. On macOS that is nothing; the directory's
+// file flags are cleared, so the removal can go through.
+func releaseProcessInstance(s *store.Store, state *store.InstanceState) error {
+	clearInstanceFlags(s.InstanceDir(state.ID))
+	return nil
+}
+
 // clearInstanceFlags clears the file flags of everything in a process
 // instance's directory, and opens up a directory hull cannot list, so the
 // directory can be removed. The process writes its home and tmp, and chflags

@@ -42,10 +42,10 @@ const lowerRecordFile = "rootfs-ext4"
 const ext4MagicOffset = 1024 + 56
 
 // ImageRootPresent says whether the image's root filesystem is there: a
-// regular rootfs.ext4.
+// regular rootfs.ext4, or for a native image the rootfs\ directory.
 func ImageRootPresent(imageDir string) bool {
-	fi, err := os.Stat(filepath.Join(imageDir, LowerImageName))
-	return err == nil && fi.Mode().IsRegular()
+	ok, err := statImageRoot(imageDir)
+	return err == nil && ok
 }
 
 // statImageRoot is ImageRootPresent for a caller that has to tell a root
@@ -53,6 +53,16 @@ func ImageRootPresent(imageDir string) bool {
 // and no error when it is missing or not a regular file, the error
 // otherwise.
 func statImageRoot(imageDir string) (bool, error) {
+	if IsNativeImage(imageDir) {
+		fi, err := os.Stat(filepath.Join(imageDir, NativeRootfsDir))
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return false, nil
+			}
+			return false, err
+		}
+		return fi.IsDir(), nil
+	}
 	fi, err := os.Stat(filepath.Join(imageDir, LowerImageName))
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -108,6 +118,9 @@ func readLowerRecord(imageDir string) (size int64, entries int, err error) {
 // of size is damage and not only a smaller one. An image with no record
 // is damaged as well: every Windows image is published with one.
 func (s *Store) rootfsShort(imageDir string) (short error, err error) {
+	if IsNativeImage(imageDir) {
+		return nativeShort(imageDir)
+	}
 	want, _, err := readLowerRecord(imageDir)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrImageDamaged, err)
@@ -137,6 +150,25 @@ func (s *Store) rootfsShort(imageDir string) (short error, err error) {
 	}
 	if binary.LittleEndian.Uint16(magic[:]) != 0xEF53 {
 		return fmt.Errorf("%w: %s has no ext4 superblock", ErrImageDamaged, LowerImageName), nil
+	}
+	return nil, nil
+}
+
+// nativeShort compares a native image's tree against its record: fewer
+// entries than recorded is damage. It returns ErrImageDamaged for that, and
+// any other error for a record or a tree that could not be read.
+func nativeShort(imageDir string) (short error, err error) {
+	want, _, err := readNativeRecord(imageDir)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrImageDamaged, err)
+	}
+	got, err := CountTree(filepath.Join(imageDir, NativeRootfsDir))
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrImageDamaged, err)
+	}
+	if got < want {
+		return fmt.Errorf("%w: %s holds %d entries, %d were recorded when it was pulled",
+			ErrImageDamaged, NativeRootfsDir, got, want), nil
 	}
 	return nil, nil
 }

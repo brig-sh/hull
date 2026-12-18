@@ -19,14 +19,20 @@ package main
 import (
 	"fmt"
 	"io"
+	"net"
+	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/brig-sh/hull/internal/procinit"
 )
 
 // The Windows tests that need a second process run this test binary again,
@@ -42,6 +48,11 @@ const (
 )
 
 func TestMain(m *testing.M) {
+	// The init inherits its command's environment, so the variables below
+	// can be set in an init's process too. The argument check comes first.
+	if len(os.Args) > 1 && os.Args[1] == procinit.CommandName {
+		os.Exit(procinit.Main(os.Args[2:]))
+	}
 	if len(os.Args) >= 3 && os.Args[1] == ctrlEventCommandName {
 		pid, rec, err := parseCtrlEventArgs(os.Args[2:])
 		if err == nil {
@@ -51,6 +62,17 @@ func TestMain(m *testing.M) {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
+		os.Exit(0)
+	}
+	// The live AppContainer tests run this binary as hull, as the probe in
+	// the test image, and as the relay and host process hull starts from a
+	// copy of itself.
+	if os.Getenv(liveProbeEnv) != "" {
+		os.Exit(liveProbe(os.Args[1:]))
+	}
+	if os.Getenv(liveAsHullEnv) != "" || (len(os.Args) > 1 && os.Args[1] == "__relay") ||
+		slices.Contains(os.Args, "__process-host") {
+		main()
 		os.Exit(0)
 	}
 	switch os.Getenv(helperEnv) {
@@ -192,6 +214,38 @@ func startHelper(t *testing.T, exe, mode string, extraEnv []string, flags uint32
 		_ = windows.CloseHandle(nul)
 	})
 	return int(proc.Pid), job
+}
+
+// probeHTTPGet fetches target through the proxy the environment names, as
+// an HTTP client in a process instance does, and returns the status code.
+// Go sends a request for localhost or a loopback address past the proxy,
+// so a target that must go through it has another name.
+func probeHTTPGet(target string) (int, error) {
+	client := &http.Client{
+		Transport: &http.Transport{Proxy: http.ProxyFromEnvironment},
+		Timeout:   10 * time.Second,
+	}
+	resp, err := client.Get(target)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	_, _ = io.Copy(io.Discard, resp.Body)
+	return resp.StatusCode, nil
+}
+
+// probeDirectProxy dials the port of the environment's HTTP_PROXY on the
+// host's 127.0.0.1, where the gateway listens, past the relay.
+func probeDirectProxy() error {
+	u, err := url.Parse(os.Getenv("HTTP_PROXY"))
+	if err != nil || u.Port() == "" {
+		return fmt.Errorf("HTTP_PROXY %q names no port", os.Getenv("HTTP_PROXY"))
+	}
+	c, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", u.Port()), 4*time.Second)
+	if err != nil {
+		return err
+	}
+	return c.Close()
 }
 
 // waitFile polls for a file with the content want.

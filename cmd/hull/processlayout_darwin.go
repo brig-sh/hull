@@ -323,8 +323,8 @@ func resolveImageCommand(rootfs string, cmd []string, withInit bool) ([]string, 
 }
 
 // checkSandboxCommand fails a run whose command cannot start before the
-// process does, as Linux fails it, so a detached run does not report an
-// instance that exits 127 at once. cmd[0] with a '/' must name an
+// process does, as Linux and Windows fail it, so a detached run does not
+// report an instance that exits 127 at once. cmd[0] with a '/' must name an
 // executable file, relative to cwd when it is relative. A bare name must be
 // an executable file in a directory of the PATH env gives the command, which
 // is where the sandbox shell or hull's init looks it up. An empty cmd, the

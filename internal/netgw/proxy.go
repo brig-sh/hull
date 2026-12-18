@@ -33,9 +33,9 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
-// A process instance on macOS has no interface the switch could serve. It
-// reaches the outside world through an HTTP proxy the gateway runs for it
-// instead, and the proxy applies the egress policy to each request.
+// A process instance on macOS or Windows has no interface the switch could
+// serve. It reaches the outside world through an HTTP proxy the gateway runs
+// for it instead, and the proxy applies the egress policy to each request.
 //
 // The proxy checks a target as the forwarders check a guest's connection:
 // under the policy in force, by the zones and then the host's resolver, with

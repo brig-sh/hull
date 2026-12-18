@@ -16,9 +16,10 @@
 // boundary each one puts between the workload and the host.
 //
 // A microVM runs the image under its own guest kernel. A process instance
-// runs it as a host process: on macOS under Seatbelt, on Linux under runc. The
-// second shares the host kernel, and BoundaryOf says so in what inspect
-// prints, so nobody reads one for the other.
+// runs it as a host process: on macOS under Seatbelt, on Linux under runc, on
+// Windows in an AppContainer. The second shares the host kernel, and
+// BoundaryOf says so in what inspect prints, so nobody reads one for the
+// other.
 package isolation
 
 import (
@@ -93,6 +94,8 @@ func BoundaryOf(iso, goos string) Boundary {
 		case "linux":
 			b.Mechanism = "a host process under runc with containerd's default seccomp profile, capability set, " +
 				"no_new_privs, masked paths and, when the host enforces it as root, AppArmor"
+		case "windows":
+			b.Mechanism = "a host process in an AppContainer with no capabilities, its tree held by a job object"
 		default:
 			b.Mechanism = "a host process"
 		}

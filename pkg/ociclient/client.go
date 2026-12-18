@@ -324,7 +324,7 @@ func (c *Client) PullPlatform(ctx context.Context, ref, platformStr string) (*Pu
 		}
 	}()
 
-	if err := c.materializeImage(ctx, tmpDir, layers, totalSize); err != nil {
+	if err := c.materializeImage(ctx, tmpDir, config.OS, layers, totalSize); err != nil {
 		return nil, err
 	}
 	if err := storeImageConfig(tmpDir, config); err != nil {

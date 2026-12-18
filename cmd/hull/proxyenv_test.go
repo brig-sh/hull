@@ -35,6 +35,14 @@ func TestProxyEnv(t *testing.T) {
 			"NO_PROXY=127.0.0.1,localhost",
 			"no_proxy=127.0.0.1,localhost",
 		}},
+		{name: "Windows relay", proxy: "127.12.0.7:40001", loopback: "127.12.0.7", want: []string{
+			"HTTP_PROXY=http://127.12.0.7:40001",
+			"HTTPS_PROXY=http://127.12.0.7:40001",
+			"http_proxy=http://127.12.0.7:40001",
+			"https_proxy=http://127.12.0.7:40001",
+			"NO_PROXY=127.12.0.7,localhost",
+			"no_proxy=127.12.0.7,localhost",
+		}},
 		{name: "no loopback address", proxy: "127.0.0.1:1", want: []string{
 			"HTTP_PROXY=http://127.0.0.1:1",
 			"HTTPS_PROXY=http://127.0.0.1:1",

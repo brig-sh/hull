@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//go:build darwin || linux
+//go:build darwin || linux || windows
 
 package main
 
@@ -34,19 +34,19 @@ import (
 	"github.com/brig-sh/hull/pkg/store"
 )
 
-// A process instance on macOS has no network interface the gateway's switch
-// could serve. It joins the gateway as a proxy member instead, over the same
-// control socket a VMM sends its descriptor on.
+// A process instance on macOS or Windows has no network interface the
+// gateway's switch could serve. It joins the gateway as a proxy member
+// instead, over the same control socket a VMM sends its descriptor on.
 //
 // The instance writes proxyJoinByte with no descriptor, then its name and a
 // newline. The gateway answers `ok 127.0.0.1:<port>` and serves an HTTP
 // proxy on that port under its egress policy, or answers `error <msg>`. The
 // member, its listener included, lives as long as the connection: the
-// instance holds it for its whole life, from hull's init on macOS. The
-// gateway sends nothing after the reply, so the holder reads the connection
-// to learn of the gateway's end, and stops the instance then
-// (watchProxyMember): once the listener is gone another local process could
-// take the port the sandbox still allows.
+// instance holds it for its whole life, from hull's init on macOS and from
+// hull or `hull __process-host` on Windows. The gateway sends nothing after
+// the reply, so the holder reads the connection to learn of the gateway's
+// end, and stops the instance then (watchProxyMember): once the listener is
+// gone another local process could take the port the sandbox still allows.
 
 // proxyJoinByte is the first byte of a proxy member's join.
 const proxyJoinByte = 'P'

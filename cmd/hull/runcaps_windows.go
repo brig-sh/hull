@@ -18,6 +18,7 @@ package main
 
 import "github.com/urfave/cli/v3"
 
-// processInitCapability reports false: process instances are not ported to
-// Windows, and run registers no --init there.
-func processInitCapability(*cli.Command) bool { return false }
+// processInitCapability reports true: on Windows hull's init runs from the
+// copy of this hull the run places in the instance's bin directory, which
+// the AppContainer may read and execute.
+func processInitCapability(*cli.Command) bool { return true }

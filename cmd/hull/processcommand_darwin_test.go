@@ -43,7 +43,7 @@ func TestProcessRunMissingCommandFails(t *testing.T) {
 }
 
 // A command that cannot start fails the run before the process starts, as
-// it does on Linux.
+// it does on Linux and Windows.
 func TestCheckSandboxCommand(t *testing.T) {
 	dir := t.TempDir()
 	tool := filepath.Join(dir, "bin", "tool")

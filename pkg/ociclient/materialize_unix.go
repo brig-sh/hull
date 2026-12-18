@@ -34,7 +34,7 @@ func canMaterialize() error {
 // materializeImage unpacks the layers into rootfs/ under the staging
 // directory tmpDir, and stamps the tree with the schema that wrote it and
 // the number of entries it has.
-func (c *Client) materializeImage(_ context.Context, tmpDir string, layers []v1.Layer, totalSize int64) error {
+func (c *Client) materializeImage(_ context.Context, tmpDir, _ string, layers []v1.Layer, totalSize int64) error {
 	prog := newProgress(c.Quiet, len(layers), totalSize)
 	if err := UnpackLayers(layers, filepath.Join(tmpDir, "rootfs"), prog); err != nil {
 		return fmt.Errorf("failed to unpack layers: %w", err)

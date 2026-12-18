@@ -66,7 +66,7 @@ func TestOfRecord(t *testing.T) {
 }
 
 func TestBoundaryOf(t *testing.T) {
-	for _, goos := range []string{"darwin", "linux"} {
+	for _, goos := range []string{"darwin", "linux", "windows"} {
 		vm := BoundaryOf(MicroVM, goos)
 		if vm.Type != "microVM" || vm.SharedKernel || vm.Mechanism != "a guest kernel under a hypervisor" || vm.Note != "" {
 			t.Errorf("%s microvm: %+v", goos, vm)
@@ -82,6 +82,10 @@ func TestBoundaryOf(t *testing.T) {
 	if m := BoundaryOf(Process, "linux").Mechanism; !strings.HasPrefix(m, "a host process under runc") ||
 		!strings.Contains(m, "seccomp") || !strings.Contains(m, "AppArmor") {
 		t.Errorf("linux mechanism %q", m)
+	}
+	if m := BoundaryOf(Process, "windows").Mechanism; !strings.Contains(m, "AppContainer") ||
+		!strings.Contains(m, "job object") {
+		t.Errorf("windows mechanism %q", m)
 	}
 	if b := BoundaryOf("appcontainer", "darwin"); b != (Boundary{}) {
 		t.Errorf("unknown isolation: %+v", b)

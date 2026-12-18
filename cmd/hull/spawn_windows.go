@@ -24,6 +24,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/brig-sh/hull/internal/appcontainer"
 )
 
 // spawnSpec describes a process to start inside a job.
@@ -48,6 +50,9 @@ type spawnSpec struct {
 	// hull exits. A foreground run must not have it: a job that kills on
 	// close would never close while its own child held a handle.
 	InheritJob bool
+	// AppContainer, when set, starts the process in an AppContainer with
+	// its process mitigations (see internal/appcontainer).
+	AppContainer *appcontainer.Attributes
 }
 
 // spawnedProc is a process spawnInJob started.
@@ -119,7 +124,11 @@ func spawnInJob(spec spawnSpec) (*spawnedProc, error) {
 		}
 	}
 
-	attrs, err := windows.NewProcThreadAttributeList(1)
+	count := uint32(1)
+	if spec.AppContainer != nil {
+		count += spec.AppContainer.Count()
+	}
+	attrs, err := windows.NewProcThreadAttributeList(count)
 	if err != nil {
 		return nil, fmt.Errorf("spawn %s: %w", spec.Args[0], err)
 	}
@@ -127,6 +136,11 @@ func spawnInJob(spec spawnSpec) (*spawnedProc, error) {
 	if err := attrs.Update(windows.PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
 		unsafe.Pointer(&list[0]), uintptr(len(list))*unsafe.Sizeof(list[0])); err != nil {
 		return nil, fmt.Errorf("spawn %s: handle list: %w", spec.Args[0], err)
+	}
+	if spec.AppContainer != nil {
+		if err := spec.AppContainer.Update(attrs); err != nil {
+			return nil, fmt.Errorf("spawn %s: %w", spec.Args[0], err)
+		}
 	}
 
 	var si windows.StartupInfoEx
@@ -138,6 +152,7 @@ func spawnInJob(spec spawnSpec) (*spawnedProc, error) {
 	var pi windows.ProcessInformation
 	err = windows.CreateProcess(app, cmdline, nil, nil, true, flags, env, dir, &si.StartupInfo, &pi)
 	runtime.KeepAlive(list)
+	runtime.KeepAlive(spec.AppContainer)
 	if err != nil {
 		return nil, fmt.Errorf("start %s: %w", spec.Args[0], err)
 	}

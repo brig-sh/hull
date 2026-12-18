@@ -132,7 +132,8 @@ type InstanceState struct {
 	LoopbackPorts []int `json:"loopbackPorts,omitempty"`
 	// LoopbackAddr is the address a process instance reaches its allowed
 	// loopback ports at, which the workload also finds in
-	// HULL_LOOPBACK_ADDR: 127.0.0.1 on macOS. Empty on Linux, where the
+	// HULL_LOOPBACK_ADDR: 127.0.0.1 on macOS, and on Windows the instance's
+	// own 127.x.y.z, where hull's relay listens. Empty on Linux, where the
 	// container has a network of its own.
 	LoopbackAddr string `json:"loopbackAddr,omitempty"`
 	// Volumes are the host directories a process instance may use, as
@@ -152,8 +153,8 @@ type InstanceState struct {
 	// command, by --idle: the image's entrypoint and cmd are not run.
 	Idle bool `json:"idle,omitempty"`
 	// ProxyAddr is the address of the gateway proxy member a process
-	// instance on macOS uses, which the workload finds in HTTP_PROXY and
-	// HTTPS_PROXY. Empty when it joined no gateway.
+	// instance on macOS or Windows uses, which the workload finds in
+	// HTTP_PROXY and HTTPS_PROXY. Empty when it joined no gateway.
 	ProxyAddr string `json:"proxyAddr,omitempty"`
 	// Userns is on when a process instance on Linux runs in a user
 	// namespace, and off when it runs without one. Empty elsewhere.
@@ -161,6 +162,12 @@ type InstanceState struct {
 	// UsernsFallback is why a process instance on Linux runs without a
 	// user namespace, when Userns is off.
 	UsernsFallback string `json:"usernsFallback,omitempty"`
+	// AppContainer is the AppContainer profile a process instance on
+	// Windows runs in.
+	AppContainer string `json:"appContainer,omitempty"`
+	// Grants are the access entries the run gave that profile's SID, as
+	// "<access>:<path>", which rm takes back.
+	Grants []string `json:"grants,omitempty"`
 	// VMMGroupLeader records, on Windows, that the VMM was started as the
 	// leader of a process group of its own on a console of its own. Only
 	// then can a console control event be sent to it alone: a group id that

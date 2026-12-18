@@ -119,8 +119,9 @@ func runCommand() *cli.Command {
 				Usage: "with --detach and --gateway-sock, wait to check the guest took the address it was given",
 			},
 			&cli.StringFlag{
-				Name:  "gateway-sock",
-				Usage: "join the user-mode network gateway at this control socket; hvi connects to <socket>.qemu",
+				Name: "gateway-sock",
+				Usage: "join the user-mode network gateway at this control socket; hvi connects to <socket>.qemu. " +
+					"With --isolation process the instance joins as a proxy member and finds it in HTTP_PROXY",
 			},
 			&cli.StringFlag{
 				Name:  "gateway-cidr",
@@ -132,7 +133,13 @@ func runCommand() *cli.Command {
 				Usage: "image platform to pull",
 			},
 			isolationFlag(),
-		}, append(macOSOnlyRunFlags(), processRunFlags()...)...),
+			allowLoopbackPortFlag(),
+			volumeFlag(),
+			execHostFlag(),
+			execHostDirFlag(),
+			initFlag(),
+			idleFlag(),
+		}, macOSOnlyRunFlags()...),
 		Action: runInstance,
 	}
 }
@@ -158,28 +165,9 @@ func macOSOnlyRunFlags() []cli.Flag {
 	return flags
 }
 
-// processRunFlags are the process instance flags the macOS and Linux builds
-// register. There is no process instance on Windows yet, so each is refused
-// by name.
-func processRunFlags() []cli.Flag {
-	return []cli.Flag{execHostFlag(), execHostDirFlag(), initFlag(), idleFlag()}
-}
-
 // checkRunFlags refuses, by name, every flag whose meaning this build does
 // not have yet. It runs before anything is created or pulled.
 func checkRunFlags(cmd *cli.Command) error {
-	iso, err := isolation.Parse(cmd.String("isolation"))
-	if err != nil {
-		return err
-	}
-	if iso != isolation.MicroVM {
-		return errNotPorted("hull run --isolation " + iso)
-	}
-	for _, f := range processRunFlags() {
-		if name := f.Names()[0]; cmd.IsSet(name) {
-			return errNotPorted("hull run --" + name)
-		}
-	}
 	for _, name := range macOSOnlyRunFlagNames {
 		if cmd.IsSet(name) {
 			return errNotPorted("hull run --" + name)
@@ -248,6 +236,12 @@ func checkStoreForHvi(root string) error {
 }
 
 func runInstance(ctx context.Context, cmd *cli.Command) error {
+	if err := checkProcessRunFlags(cmd); err != nil {
+		return err
+	}
+	if iso, _ := isolation.Parse(cmd.String("isolation")); iso == isolation.Process {
+		return runProcessInstance(ctx, cmd)
+	}
 	args := cmd.Args()
 	if args.Len() == 0 {
 		return errors.New("image reference required")

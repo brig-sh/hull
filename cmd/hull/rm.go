@@ -122,7 +122,9 @@ func removeProcessInstance(s *store.Store, state *store.InstanceState, force boo
 			return fmt.Errorf("%w; not removing its directory while it may still be using it", err)
 		}
 	}
-	clearInstanceFlags(s.InstanceDir(state.ID))
+	if err := releaseProcessInstance(s, state); err != nil {
+		return err
+	}
 	if err := s.DeleteInstance(state.ID); err != nil {
 		return fmt.Errorf("failed to remove instance: %w", err)
 	}

@@ -121,7 +121,7 @@ type runCapabilities struct {
 	// hull inspect says what each run got.
 	ProcessUserns bool `json:"processUserns"`
 	// ProcessProxy is a process instance that joins a gateway as a proxy
-	// member, on macOS.
+	// member, on macOS and Windows.
 	ProcessProxy bool `json:"processProxy"`
 }
 

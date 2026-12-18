@@ -50,8 +50,8 @@ type gatewayCapabilities struct {
 	// forwarder's ordering is not asked; it changed in the same commit as
 	// the parser and has its own test in internal/netgw.
 	DivertLinkLocal bool `json:"divertLinkLocal"`
-	// ProxyMembers is a gateway that takes a process instance on macOS as a
-	// proxy member, over its control socket.
+	// ProxyMembers is a gateway that takes a process instance on macOS or
+	// Windows as a proxy member, over its control socket.
 	ProxyMembers bool `json:"proxyMembers"`
 }
 

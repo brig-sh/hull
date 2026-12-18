@@ -38,8 +38,8 @@ func isolationFlag() cli.Flag {
 func execHostFlag() cli.Flag {
 	return &cli.StringFlag{
 		Name: "exec-host",
-		Usage: "with --isolation process: run this host binary under the instance's sandbox. On macOS " +
-			"it runs instead of an image, in place. On Linux it runs inside the image, which is " +
+		Usage: "with --isolation process: run this host binary under the instance's sandbox. On macOS and " +
+			"Windows it runs instead of an image, in place. On Linux it runs inside the image, which is " +
 			"still the first argument, from a read-only bind of the binary alone at the same path. hull " +
 			"checks the binary's recorded sha256 at the start and at every exec; put -- before its arguments. " +
 			"With --idle the binary is bound and pinned but not run, and hull exec runs it",
@@ -84,8 +84,9 @@ func idleFlag() cli.Flag {
 }
 
 // execHostInImage says whether an --exec-host binary runs inside the image,
-// which is then still the run's first argument: on Linux. On macOS the
-// binary runs in place of an image, and every argument is the binary's.
+// which is then still the run's first argument: on Linux. On macOS and
+// Windows the binary runs in place of an image, and every argument is the
+// binary's.
 const execHostInImage = runtime.GOOS == "linux"
 
 // checkIdle refuses --idle in a run whose init would not idle: one with a
@@ -102,7 +103,7 @@ func checkIdle(cmd *cli.Command) error {
 	switch {
 	case cmd.String("exec-host") != "" && !execHostInImage && args.Len() > 0:
 		return fmt.Errorf("--idle runs no command, and the run gives the --exec-host binary arguments: %s; "+
-			"an --exec-host run on macOS names no image", strings.Join(args.Slice(), " "))
+			"an --exec-host run on macOS and Windows names no image", strings.Join(args.Slice(), " "))
 	case args.Len() > 1:
 		return fmt.Errorf("--idle runs no command, and the run gives one after the image: %s",
 			strings.Join(args.Tail(), " "))
