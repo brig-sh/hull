@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/http"
 	"os"
@@ -146,7 +147,12 @@ func warnOnLeaseMismatchContext(ctx context.Context, apiSock, mac, configured st
 // joinGateway connects to a gateway's control socket, creates the datagram
 // socketpair, sends one end to the gateway, and returns the local end plus
 // the control connection (which must stay open for the member's lifetime).
+// It joins only a socket verifyControlSocket passes: whoever serves it gets
+// the guest's frames.
 func joinGateway(sockPath string) (*os.File, *net.UnixConn, error) {
+	if err := verifyGatewayJoin(sockPath); err != nil {
+		return nil, nil, err
+	}
 	raddr, err := net.ResolveUnixAddr("unix", sockPath)
 	if err != nil {
 		return nil, nil, err
@@ -181,4 +187,13 @@ func joinGateway(sockPath string) (*os.File, *net.UnixConn, error) {
 	_ = syscall.Close(pair[1])
 
 	return os.NewFile(uintptr(pair[0]), "vm-net"), conn, nil
+}
+
+// verifyGatewayJoin is verifyControlSocket for a VM's join, which reports a
+// socket that is not there as a gateway that is not up, before any dial.
+func verifyGatewayJoin(path string) error {
+	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("failed to reach network gateway at %s: %w", path, err)
+	}
+	return verifyControlSocket(path)
 }

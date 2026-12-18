@@ -278,7 +278,8 @@ func processGatewayNetwork(netMode, controlSock, cidr, namespace, id string) (*c
 // checkGatewayControl refuses a control socket, an absolute path, that no
 // gateway answers on, as checkGatewaySock refuses hvi's: a run would
 // otherwise fail only in its hook, after the image is pulled and the
-// container exists.
+// container exists. It refuses one verifyControlSocket refuses too: the hook
+// hands the instance's tap to whoever serves it.
 func checkGatewayControl(sock string) error {
 	info, err := os.Lstat(sock)
 	if err != nil {
@@ -286,6 +287,9 @@ func checkGatewayControl(sock string) error {
 	}
 	if info.Mode().Type() != os.ModeSocket {
 		return fmt.Errorf("no gateway listens at %s: it is not a socket", sock)
+	}
+	if err := verifyControlSocket(sock); err != nil {
+		return err
 	}
 	conn, err := net.DialTimeout("unix", sock, 2*time.Second)
 	if err != nil {
@@ -367,7 +371,9 @@ var hostPathRe = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
 // So the gateway must answer, as macOS's run checks too. A gateway that
 // was killed leaves its socket behind, and only a connection tells the
 // two apart. urunc refuses a symlink in the socket's place, to keep a
-// path its user controls from leading root's bind mount elsewhere.
+// path its user controls from leading root's bind mount elsewhere. A socket
+// verifyControlSocket refuses is refused too: whoever serves it gets the
+// guest's frames.
 func checkGatewaySock(sock string) error {
 	if !hostPathRe.MatchString(sock) {
 		return fmt.Errorf("--gateway-sock: urunc takes only letters, digits, '.', '_', '-' and '/' in the "+
@@ -380,6 +386,9 @@ func checkGatewaySock(sock string) error {
 	if info.Mode().Type() != os.ModeSocket {
 		return fmt.Errorf("no gateway listens for hvi at %s: it is not a socket, and urunc takes nothing "+
 			"else in its place, a symlink to one included", sock)
+	}
+	if err := verifyControlSocket(sock); err != nil {
+		return err
 	}
 	conn, err := net.DialTimeout("unix", sock, 2*time.Second)
 	if err != nil {

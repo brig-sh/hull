@@ -59,7 +59,7 @@ func init() {
 // returns its path.
 func listenGatewayControl(t *testing.T) string {
 	t.Helper()
-	control := filepath.Join(t.TempDir(), "gw.sock")
+	control := filepath.Join(ownerOnlyTempDir(t), "gw.sock")
 	l, err := net.Listen("unix", control)
 	if err != nil {
 		t.Fatal(err)
@@ -119,7 +119,7 @@ func TestProcessGatewayNetworkFlags(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gone := filepath.Join(t.TempDir(), "gw.sock")
+	gone := filepath.Join(ownerOnlyTempDir(t), "gw.sock")
 	closed, err := net.Listen("unix", gone)
 	if err != nil {
 		t.Fatal(err)
@@ -299,7 +299,7 @@ func TestOCIHookTapPath(t *testing.T) {
 // joinGatewayTap hands the descriptor itself to the gateway, which the
 // gateway can read the device through after the hook has closed its own.
 func TestJoinGatewayTapSendsTheDescriptor(t *testing.T) {
-	control := filepath.Join(t.TempDir(), "gw.sock")
+	control := filepath.Join(ownerOnlyTempDir(t), "gw.sock")
 	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: control, Net: "unix"})
 	if err != nil {
 		t.Fatal(err)

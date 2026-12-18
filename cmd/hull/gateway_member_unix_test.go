@@ -20,6 +20,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -82,9 +83,21 @@ func TestVerifyControlSocketForeignOwner(t *testing.T) {
 	if err := os.Lchown(sock, nobody, nobody); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("SUDO_UID", "")
 	if err := verifyControlSocket(sock); err == nil || !strings.Contains(err.Error(), "uid 65534") {
 		t.Errorf("a socket of uid %d: %v, want a refusal", nobody, err)
 	}
+	// A root hull under sudo joins the socket of the user sudo ran it for,
+	// and no other user's.
+	t.Setenv("SUDO_UID", strconv.Itoa(nobody))
+	if err := verifyControlSocket(sock); err != nil {
+		t.Errorf("a socket of the sudo caller, uid %d: %v", nobody, err)
+	}
+	t.Setenv("SUDO_UID", strconv.Itoa(nobody-1))
+	if err := verifyControlSocket(sock); err == nil || !strings.Contains(err.Error(), "uid 65534") {
+		t.Errorf("a socket of uid %d under sudo for uid %d: %v, want a refusal", nobody, nobody-1, err)
+	}
+	t.Setenv("SUDO_UID", "")
 	if err := os.Lchown(sock, 0, 0); err != nil {
 		t.Fatal(err)
 	}

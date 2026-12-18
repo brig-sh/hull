@@ -373,7 +373,8 @@ type it. It can be run by hand, and the flags beyond the egress policy are:
 A hand-started gateway for one sandbox looks like this:
 
 ```
-hull network-gateway --socket /tmp/gw.sock --egress-default deny \
+gw=$(mktemp -d)/gw.sock
+hull network-gateway --socket "$gw" --egress-default deny \
   --egress-allow host=api.example.com &
-hull run --net shared --gateway-sock /tmp/gw.sock --gateway-cidr 10.87.0.10/24 <image>
+hull run --net shared --gateway-sock "$gw" --gateway-cidr 10.87.0.10/24 <image>
 ```

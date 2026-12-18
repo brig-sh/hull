@@ -157,9 +157,10 @@ connectivity. If you are on one of those and seeing that symptom, this is why.
 Use the gateway:
 
 ```bash
-hull network-gateway --socket /tmp/gw.sock &
+gw=$(mktemp -d)/gw.sock
+hull network-gateway --socket "$gw" &
 hull run --hypervisor hvi --net shared \
-  --gateway-sock /tmp/gw.sock --gateway-cidr 10.87.0.10/24 IMAGE
+  --gateway-sock "$gw" --gateway-cidr 10.87.0.10/24 IMAGE
 ```
 
 Or use `hull compose`, which starts a gateway per project. See

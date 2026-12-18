@@ -609,7 +609,7 @@ func TestDetachCommand(t *testing.T) {
 // qemuGatewaySock of the control socket it returns.
 func listenGateway(t *testing.T) string {
 	t.Helper()
-	control := filepath.Join(t.TempDir(), "gw.sock")
+	control := filepath.Join(ownerOnlyTempDir(t), "gw.sock")
 	l, err := net.Listen("unix", qemuGatewaySock(control))
 	if err != nil {
 		t.Fatal(err)
@@ -656,7 +656,7 @@ func TestGatewayNetwork(t *testing.T) {
 			control+".qemu", control)
 	}
 
-	dir := t.TempDir()
+	dir := ownerOnlyTempDir(t)
 	file := filepath.Join(dir, "file")
 	err = os.WriteFile(file+".qemu", nil, 0o600)
 	if err != nil {

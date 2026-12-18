@@ -692,14 +692,9 @@ func runInstance(ctx context.Context, cmd *cli.Command) error {
 		// No fd passing or vmnet entitlement is needed. Pre-flight the socket
 		// so a down gateway surfaces as the same friendly error the Vz path
 		// gets, instead of a VMM connection failure buried in its log.
-		qsock := qemuGatewaySock(gatewaySock)
-		if err := checkUnixSocketPath("gateway", qsock); err != nil {
+		qsock, err := preflightStreamGateway(gatewaySock)
+		if err != nil {
 			return err
-		}
-		if conn, err := net.DialTimeout("unix", qsock, 2*time.Second); err != nil {
-			return fmt.Errorf("failed to reach network gateway at %s: %w", qsock, err)
-		} else {
-			_ = conn.Close()
 		}
 		netParams.UnixSocket = qsock
 		netParams.TapDev = ""
@@ -2088,8 +2083,8 @@ func checkHviNetworking(vmm hypervisors.VmmType, netMode, gatewaySock string) er
 	return fmt.Errorf("--net %s cannot work on the hvi hypervisor without the network gateway: "+
 		"hvi's built-in stack forwards no traffic, so the guest would take an address and "+
 		"reach nothing. Start a gateway and join it:\n"+
-		"    hull network-gateway --socket /tmp/gw.sock &\n"+
-		"    hull run --hypervisor hvi --net shared --gateway-sock /tmp/gw.sock "+
+		"    hull network-gateway --socket \"$TMPDIR/gw.sock\" &\n"+
+		"    hull run --hypervisor hvi --net shared --gateway-sock \"$TMPDIR/gw.sock\" "+
 		"--gateway-cidr 10.87.0.10/24 ...\n"+
 		"`hull compose` starts one per project. Use --net none for a guest that needs no network",
 		netMode)
@@ -2246,6 +2241,27 @@ func rootfsRefusal(op, entry string, err error) error {
 			op, entry, errImagePlantedPath, err)
 	}
 	return fmt.Errorf("failed to %s %q in the image rootfs: %w", op, entry, err)
+}
+
+// preflightStreamGateway returns the QEMU stream socket of the gateway whose
+// control socket is gatewaySock, which qemu and hvi join. It refuses a socket
+// verifyControlSocket refuses, since whoever serves it gets the guest's
+// frames, and dials it once so a down gateway is reported here rather than in
+// the VMM's log.
+func preflightStreamGateway(gatewaySock string) (string, error) {
+	qsock := qemuGatewaySock(gatewaySock)
+	if err := checkUnixSocketPath("gateway", qsock); err != nil {
+		return "", err
+	}
+	if err := verifyGatewayJoin(qsock); err != nil {
+		return "", err
+	}
+	conn, err := net.DialTimeout("unix", qsock, 2*time.Second)
+	if err != nil {
+		return "", fmt.Errorf("failed to reach network gateway at %s: %w", qsock, err)
+	}
+	_ = conn.Close()
+	return qsock, nil
 }
 
 // writeIntoRootfs writes one of hull's own files into an unpacked image.

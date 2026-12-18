@@ -30,6 +30,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -653,25 +654,37 @@ func recvJoin(conn *net.UnixConn) (byte, int, error) {
 }
 
 // verifyControlSocket refuses a control socket that the user cannot tell is
-// the user's own gateway, before a proxy member joins it. The join's reply
-// names the loopback port the instance's sandbox then allows, so whoever
-// serves the socket picks a port on the host the instance may reach.
+// the user's own gateway, before a member joins it. A proxy member's join
+// reply names the loopback port the instance's sandbox then allows, so
+// whoever serves the socket picks a port on the host the instance may reach.
+// A VM's join, through the control socket or the QEMU stream socket beside
+// it, hands over the guest's frames, and every connection the guest makes
+// with them.
 //
 // The socket must be a socket owned by the user or root, in a directory
 // owned by the user or root that nobody else may enter (store.VerifyOwnerOnly).
 // Nobody else can then put another socket at the path between this check and
-// the dial.
+// the dial. Under
+// sudo, the user sudo ran hull for (SUDO_UID) counts as the user too, so a
+// root hull joins the gateway its caller started.
 func verifyControlSocket(path string) error {
 	refuse := func(format string, args ...any) error {
 		return fmt.Errorf("refusing to join the gateway socket %s: %s", path, fmt.Sprintf(format, args...))
 	}
 	uid := uint32(os.Geteuid())
+	trusted := func(owner uint32) bool {
+		if owner == uid || owner == 0 {
+			return true
+		}
+		caller, err := strconv.ParseUint(os.Getenv("SUDO_UID"), 10, 32)
+		return uid == 0 && err == nil && uint32(caller) == owner
+	}
 	dir := filepath.Dir(path)
 	var st unix.Stat_t
 	if err := unix.Stat(dir, &st); err != nil {
 		return refuse("its directory: %v", err)
 	}
-	if st.Uid != uid && st.Uid != 0 {
+	if !trusted(st.Uid) {
 		return refuse("its directory %s belongs to uid %d, not to you or root", dir, st.Uid)
 	}
 	if err := store.VerifyOwnerOnly(dir); err != nil {
@@ -683,7 +696,7 @@ func verifyControlSocket(path string) error {
 	if st.Mode&unix.S_IFMT != unix.S_IFSOCK {
 		return refuse("it is not a socket")
 	}
-	if st.Uid != uid && st.Uid != 0 {
+	if !trusted(st.Uid) {
 		return refuse("it belongs to uid %d, not to you or root", st.Uid)
 	}
 	return nil

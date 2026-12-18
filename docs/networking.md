@@ -111,17 +111,26 @@ option does.
 ### Starting one by hand
 
 ```bash
-hull network-gateway --socket /tmp/gw.sock &
+gw=$(mktemp -d)/gw.sock
+hull network-gateway --socket "$gw" &
 
 hull run --hypervisor hvi \
   --net shared \
-  --gateway-sock /tmp/gw.sock \
+  --gateway-sock "$gw" \
   --gateway-cidr 10.87.0.10/24 \
   ubuntu:latest /bin/sh -c 'getent hosts example.com'
 ```
 
 Defaults: subnet `10.87.0.0/24`, with the gateway itself and the resolver both
 at `10.87.0.1`.
+
+hull joins only a gateway socket that you or root own, in a directory that you
+or root own and that nobody else may enter, such as the one `mktemp -d`
+makes. Whoever serves the socket gets the guest's frames, so a socket in a
+directory another user may enter, such as `/tmp`, is refused before hull
+dials it. This holds for every backend, for the `.qemu` socket beside the
+control socket, and for a process instance's join. A root hull under `sudo`
+also joins a socket of the user it runs for.
 
 `--gateway-sock` and `--gateway-cidr` must be given together, and
 `--gateway-sock` with `--net none` is rejected. A process instance on macOS
@@ -159,7 +168,7 @@ hull's pre-flight, a run would look networked and carry no traffic.
 ### Port forwards, DNS records, service discovery
 
 ```bash
-hull network-gateway --socket /tmp/gw.sock \
+hull network-gateway --socket "$gw" \
   --forward 127.0.0.1:8080=10.87.0.10:80 \
   --host db=10.87.0.11 &
 ```
@@ -192,17 +201,17 @@ The forwards a gateway starts with are not the only ones it can have. With
 guests are attached:
 
 ```bash
-hull network-gateway --socket /tmp/gw.sock --api /tmp/gw.api &
+hull network-gateway --socket "$gw" --api "$gw.api" &
 
 # what is published
-curl --unix-socket /tmp/gw.api http://gw/forwards
+curl --unix-socket "$gw.api" http://gw/forwards
 
 # publish 10.87.0.10:3000 on the host's 127.0.0.1:3000
-curl --unix-socket /tmp/gw.api -X POST http://gw/forwards \
+curl --unix-socket "$gw.api" -X POST http://gw/forwards \
   -d '{"protocol":"tcp","local":"127.0.0.1:3000","remote":"10.87.0.10:3000"}'
 
 # take it away again
-curl --unix-socket /tmp/gw.api -X DELETE \
+curl --unix-socket "$gw.api" -X DELETE \
   'http://gw/forwards?protocol=tcp&local=127.0.0.1:3000'
 ```
 
@@ -244,7 +253,7 @@ With `--api`, `GET /members` lists the guests the gateway is serving, longest
 served first:
 
 ```bash
-curl --unix-socket /tmp/gw.api http://gw/members
+curl --unix-socket "$gw.api" http://gw/members
 # [{"transport":"qemu","joinedAt":"2026-11-16T12:00:00.123456789+02:00"}]
 ```
 
@@ -311,7 +320,7 @@ to a local Unix socket. The gateway does not dial that destination. The
 process listening on the socket handles the connection.
 
 ```bash
-hull network-gateway --socket /tmp/gw.sock \
+hull network-gateway --socket "$gw" \
   --divert example.internal:443=/run/example/divert.sock
 ```
 
