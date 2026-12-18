@@ -12,8 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//go:build !windows
-
 package ociclient
 
 import (
@@ -36,6 +34,15 @@ type Progress struct {
 	doneBytes  int64 // bytes from layers already finished
 	curBytes   int64 // bytes extracted from the layer in flight
 	curLayer   int
+	// verb says what the counted bytes were, "extracted" by default.
+	verb string
+}
+
+func (p *Progress) what() string {
+	if p.verb == "" {
+		return "extracted"
+	}
+	return p.verb
 }
 
 // newProgress returns a reporter writing to stderr, or nil when quiet.
@@ -79,8 +86,8 @@ func (p *Progress) done() {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.line.Done(fmt.Sprintf("pull: %d/%d layers, %s extracted",
-		p.layers, p.layers, pullprogress.HumanBytes(p.doneBytes+p.curBytes)))
+	p.line.Done(fmt.Sprintf("pull: %d/%d layers, %s %s",
+		p.layers, p.layers, pullprogress.HumanBytes(p.doneBytes+p.curBytes), p.what()))
 }
 
 // draw must be called with the lock held. force bypasses the rate limit so
@@ -90,8 +97,8 @@ func (p *Progress) draw(force bool) {
 	// totalBytes is the compressed size, so it is a lower bound on what gets
 	// written. Reporting it as a percentage would routinely exceed 100%, so
 	// show it as the download size rather than pretending to a ratio.
-	p.line.Draw(fmt.Sprintf("pull: layer %d/%d, %s extracted (image %s compressed)",
-		p.curLayer, p.layers, extracted, pullprogress.HumanBytes(p.totalBytes)), force)
+	p.line.Draw(fmt.Sprintf("pull: layer %d/%d, %s %s (image %s compressed)",
+		p.curLayer, p.layers, extracted, p.what(), pullprogress.HumanBytes(p.totalBytes)), force)
 }
 
 // progressReader counts bytes as they are read.

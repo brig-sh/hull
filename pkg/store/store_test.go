@@ -59,101 +59,12 @@ func TestSaveAndGetImage(t *testing.T) {
 	}
 }
 
-// An interrupted pull can leave image.json behind with no rootfs. Callers that
-// trusted the metadata alone resolved the image as cached and then failed on
-// every run with "failed to copy rootfs", recoverable only by deleting the
-// whole store by hand. ImageComplete is what stops that.
-func TestImageComplete(t *testing.T) {
-	tests := []struct {
-		name     string
-		metadata bool
-		rootfs   bool
-		want     bool
-	}{
-		{"metadata and rootfs", true, true, true},
-		{"metadata without rootfs", true, false, false},
-		{"rootfs without metadata", false, true, false},
-		{"neither", false, false, false},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			s := newTestStore(t)
-			imageDir := s.ImageDir(testDigest)
-
-			if tt.metadata {
-				saveTestImage(t, s, "example.com/img:tag")
-			} else if err := os.MkdirAll(imageDir, 0700); err != nil {
-				t.Fatalf("MkdirAll: %v", err)
-			}
-			if tt.rootfs {
-				if err := os.MkdirAll(filepath.Join(imageDir, "rootfs"), 0755); err != nil {
-					t.Fatalf("MkdirAll rootfs: %v", err)
-				}
-				if err := WriteUnpackSchema(imageDir); err != nil {
-					t.Fatalf("WriteUnpackSchema: %v", err)
-				}
-			}
-
-			if got := s.ImageComplete(testDigest); got != tt.want {
-				t.Errorf("ImageComplete = %v, want %v", got, tt.want)
-			}
-		})
-	}
-}
-
-// The exact reproduction of the reported bug: a good image whose rootfs is
-// removed (as an interrupt during the pre-rename RemoveAll used to do) must
-// stop counting as cached, so the next run re-pulls instead of failing forever.
-func TestImageCompleteAfterRootfsLoss(t *testing.T) {
-	s := newTestStore(t)
-	imageDir := saveTestImage(t, s, "example.com/img:tag")
-	if err := os.MkdirAll(filepath.Join(imageDir, "rootfs"), 0755); err != nil {
-		t.Fatalf("MkdirAll rootfs: %v", err)
-	}
-	if err := WriteUnpackSchema(imageDir); err != nil {
-		t.Fatalf("WriteUnpackSchema: %v", err)
-	}
-	if !s.ImageComplete(testDigest) {
-		t.Fatal("freshly pulled image should be complete")
-	}
-
-	if err := os.RemoveAll(filepath.Join(imageDir, "rootfs")); err != nil {
-		t.Fatalf("RemoveAll: %v", err)
-	}
-
-	if s.ImageComplete(testDigest) {
-		t.Error("image with no rootfs must not count as complete")
-	}
-	// The metadata is deliberately still readable; it is ImageComplete, not
-	// GetImage, that callers must consult.
-	if _, err := s.GetImage(testDigest); err != nil {
-		t.Errorf("GetImage should still succeed: %v", err)
-	}
-}
-
-// A rootfs that is a file rather than a directory is corruption, not a cache
-// hit.
-func TestImageCompleteRejectsRootfsFile(t *testing.T) {
-	s := newTestStore(t)
-	imageDir := saveTestImage(t, s, "example.com/img:tag")
-	if err := os.WriteFile(filepath.Join(imageDir, "rootfs"), []byte("not a dir"), 0600); err != nil {
-		t.Fatalf("WriteFile: %v", err)
-	}
-
-	if s.ImageComplete(testDigest) {
-		t.Error("a rootfs file must not count as complete")
-	}
-}
-
 func TestWriteImageMetadataIsReadableByGetImage(t *testing.T) {
 	s := newTestStore(t)
 	// Mimic the pull path: metadata written into a staging dir that is then
 	// renamed into place, so rootfs and metadata appear together.
 	staging := filepath.Join(s.RootDir(), "images", imageDirName(testDigest)+".tmp-1")
-	if err := os.MkdirAll(filepath.Join(staging, "rootfs"), 0755); err != nil {
-		t.Fatalf("MkdirAll: %v", err)
-	}
+	makeRootFixture(t, staging)
 	if err := WriteImageMetadata(staging, &ImageMetadata{Ref: "r", Digest: testDigest}); err != nil {
 		t.Fatalf("WriteImageMetadata: %v", err)
 	}

@@ -49,3 +49,13 @@ func skipWithoutModeBits(t *testing.T) {
 	t.Helper()
 	t.Skip("Windows has no mode bits; chmod 0 does not deny reads (see TestRestrictedPrincipalIsDenied)")
 }
+
+// makeRootFixture puts a root filesystem into a staging directory the way
+// a pull does: an unpacked rootfs/ directory on unix, a rootfs.ext4 here.
+func makeRootFixture(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	writeTestLower(t, dir, 4096, true)
+}

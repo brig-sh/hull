@@ -378,15 +378,13 @@ func (s *Store) RefreshImage(digest string, metadata *ImageMetadata) error {
 	// older hull's SaveImage left images/<digest> with only image.json when
 	// it raced an rmi. A pull that kept it for a live holder would keep it for
 	// good. Only the rootfs is checked: a rootfs from an older unpack schema
-	// is still the tree a running guest booted on.
-	rootfs, err := os.Stat(filepath.Join(imageDir, "rootfs"))
+	// is still the tree a running guest booted on. On Windows the root is
+	// rootfs.ext4, and the same holds for it.
+	present, err := statImageRoot(imageDir)
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("%w: %s has no rootfs", ErrImageNotFound, digest)
-		}
 		return err
 	}
-	if !rootfs.IsDir() {
+	if !present {
 		return fmt.Errorf("%w: %s has no rootfs", ErrImageNotFound, digest)
 	}
 	return WriteImageMetadata(imageDir, metadata)
@@ -445,7 +443,8 @@ func isStagingDir(name string) bool {
 }
 
 // ImageComplete reports whether a cached image is actually usable, i.e. both
-// its metadata and its unpacked rootfs are present.
+// its metadata and its root filesystem are present: the unpacked rootfs/
+// directory, or on Windows the rootfs.ext4 image.
 //
 // Metadata alone is not enough. An interrupted pull can leave image.json
 // behind with no rootfs (os.RemoveAll of a large rootfs is not instant, and
@@ -464,8 +463,7 @@ func imageDirComplete(imageDir string) bool {
 	if _, err := os.Stat(filepath.Join(imageDir, "image.json")); err != nil {
 		return false
 	}
-	fi, err := os.Stat(filepath.Join(imageDir, "rootfs"))
-	if err != nil || !fi.IsDir() {
+	if !ImageRootPresent(imageDir) {
 		return false
 	}
 	// A rootfs unpacked by an older hull is present and readable but does not
@@ -484,6 +482,9 @@ func imageDirComplete(imageDir string) bool {
 // off. A schema-1 rootfs carries no records at all, so a setuid binary like
 // sudo reaches the guest as a plain 0755 file owned by the host user, and
 // sudo cannot elevate.
+//
+// On Windows the stamp versions the ext4 image layout instead: bump it
+// when the lower image starts carrying something the guest depends on.
 const UnpackSchema = 3
 
 const unpackSchemaFile = "unpack-schema"

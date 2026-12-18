@@ -16,9 +16,27 @@
 
 package ociclient
 
-// linkBundleRootfs fails on Windows. The unix bundle's rootfs is a symlink
-// to the image's unpacked tree, and a Windows image has no unpacked tree:
-// its root filesystem is to be an ext4 image, which is not ported yet.
-func (c *Client) linkBundleRootfs(string, string) error {
-	return errMaterializeNotPorted
+import (
+	"fmt"
+	"path/filepath"
+
+	"github.com/brig-sh/hull/pkg/store"
+)
+
+// linkBundleRootfs links nothing on Windows: the bundle is config.json
+// only, and the image's root filesystem is its rootfs.ext4, which the run
+// attaches as a disk. It fails for an image that has none.
+func (c *Client) linkBundleRootfs(_, imageDigest string) error {
+	imageDir := c.store.ImageDir(imageDigest)
+	if !store.ImageRootPresent(imageDir) {
+		return fmt.Errorf("image %s has no %s in %s", imageDigest, store.LowerImageName, imageDir)
+	}
+	return nil
+}
+
+// userLookupDir is the tree a named image USER is resolved against: the
+// etc/passwd and etc/group the pull saved from the image, since there is
+// no unpacked tree to read them from.
+func (c *Client) userLookupDir(_, imageDigest string) string {
+	return filepath.Join(c.store.ImageDir(imageDigest), guestFilesDir)
 }

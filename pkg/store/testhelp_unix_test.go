@@ -39,3 +39,13 @@ func tryStoreLock(s *Store) error {
 
 // skipWithoutModeBits skips a test that needs chmod 0 to deny access.
 func skipWithoutModeBits(*testing.T) {}
+
+// makeRootFixture puts a root filesystem into a staging directory the way
+// a pull does: an unpacked rootfs/ directory here, a rootfs.ext4 on
+// Windows.
+func makeRootFixture(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(dir, "rootfs"), 0755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+}

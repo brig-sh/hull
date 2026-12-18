@@ -17,23 +17,59 @@
 package ociclient
 
 import (
-	"errors"
+	"context"
+	"fmt"
+	"strings"
 
+	"github.com/brig-sh/hull/pkg/store"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 )
 
-// On Windows the layers are never unpacked onto NTFS: the image root
-// filesystem is to be an ext4 image built from the layer tars, booted as a
-// virtio-blk disk. That builder is not ported yet, so a pull fails before
-// it downloads anything, with an error that says what is missing.
-var errMaterializeNotPorted = errors.New("building the image root filesystem is not ported to Windows yet")
+// On Windows the layers are never unpacked onto NTFS. A pull builds the
+// image's root filesystem as one ext4 image, rootfs.ext4, straight from the
+// layer tars, and the guest boots it as a virtio-blk disk under a
+// per-instance writable upper.
 
-// canMaterialize fails with errMaterializeNotPorted; see above.
+// canMaterialize says whether this build can turn an image's layers into
+// its root filesystem. It can.
 func canMaterialize() error {
-	return errMaterializeNotPorted
+	return nil
 }
 
-// materializeImage fails with errMaterializeNotPorted; see above.
-func (c *Client) materializeImage(string, []v1.Layer, int64) error {
-	return errMaterializeNotPorted
+// materializeImage builds rootfs.ext4 and guestfiles/ in the staging
+// directory tmpDir, and stamps it with the schema and the size and entry
+// count of the image. The caller publishes the directory.
+func (c *Client) materializeImage(ctx context.Context, tmpDir string, layers []v1.Layer, totalSize int64) error {
+	prog := newProgress(c.Quiet, len(layers), totalSize)
+	res, err := buildLowerImage(ctx, layers, tmpDir, prog)
+	if err != nil {
+		return err
+	}
+	if err := store.WriteUnpackSchema(tmpDir); err != nil {
+		return fmt.Errorf("failed to stamp the image layout: %w", err)
+	}
+	if err := store.WriteLowerRecord(tmpDir, res.Entries); err != nil {
+		return err
+	}
+	return nil
+}
+
+// commitFailure adds the instances that hold the image to a failed
+// CommitImage. A directory cannot be renamed on Windows while a process has
+// a file below it open without delete sharing, and a running VM may be one
+// (hvi was seen to open its lower with FILE_SHARE_DELETE, which lets the
+// name go but still refuses the rename of the directory; see case 3 of the
+// spike findings). Whether the holders are the cause is not claimed: the
+// error names them so the way out is visible.
+func (c *Client) commitFailure(digest string, err error) error {
+	holders, herr := c.store.ImageHolders(digest)
+	if herr != nil || len(holders) == 0 {
+		return err
+	}
+	ids := make([]string, 0, len(holders))
+	for _, h := range holders {
+		ids = append(ids, h.ID)
+	}
+	return fmt.Errorf("%w; instances %s refer to image %s, stop and remove them with `hull rm --force`, then pull again",
+		err, strings.Join(ids, ", "), digest)
 }

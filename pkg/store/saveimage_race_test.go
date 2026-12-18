@@ -17,7 +17,6 @@ package store
 import (
 	"errors"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -101,9 +100,7 @@ func TestRefreshImageRefusesADirectoryWithNoRootfs(t *testing.T) {
 	if err := s.RefreshImage(digest, meta); !errors.Is(err, ErrImageNotFound) {
 		t.Errorf("RefreshImage of a directory with no rootfs: %v, want ErrImageNotFound", err)
 	}
-	if err := os.Mkdir(filepath.Join(s.ImageDir(digest), "rootfs"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	makeRootFixture(t, s.ImageDir(digest))
 	if err := s.RefreshImage(digest, meta); err != nil {
 		t.Errorf("RefreshImage with a rootfs: %v", err)
 	}

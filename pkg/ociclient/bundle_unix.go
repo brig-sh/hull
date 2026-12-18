@@ -43,3 +43,9 @@ func (c *Client) linkBundleRootfs(bundleDir, imageDigest string) error {
 	}
 	return nil
 }
+
+// userLookupDir is the tree a named image USER is resolved against: the
+// bundle's rootfs, that is the image's unpacked tree.
+func (c *Client) userLookupDir(bundleDir, _ string) string {
+	return filepath.Join(bundleDir, "rootfs")
+}

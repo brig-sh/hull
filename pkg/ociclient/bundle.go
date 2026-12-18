@@ -40,7 +40,8 @@ const (
 	BootInitrdAnnotation = "com.urunc.unikernel.bootInitrd"
 )
 
-// GenerateBundle creates an OCI runtime bundle (config.json + rootfs symlink) in the bundle directory
+// GenerateBundle creates an OCI runtime bundle in the bundle directory:
+// config.json, and off Windows a rootfs symlink to the unpacked image.
 func (c *Client) GenerateBundle(bundleDir, imageDigest string, imgConfig *v1.ConfigFile) error {
 	// Load the saved image metadata to get the exact labels stored during pull
 	imgMetadata, err := c.store.GetImage(imageDigest)
@@ -68,7 +69,7 @@ func (c *Client) GenerateBundle(bundleDir, imageDigest string, imgConfig *v1.Con
 	}
 
 	// Create OCI runtime spec
-	spec := createOCISpec(imgConfig, filepath.Join(bundleDir, "rootfs"))
+	spec := createOCISpec(imgConfig, c.userLookupDir(bundleDir, imageDigest))
 
 	// Write config.json
 	configPath := filepath.Join(bundleDir, "config.json")

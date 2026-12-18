@@ -20,8 +20,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 
 	"github.com/brig-sh/hull/pkg/ociclient"
 	"github.com/brig-sh/hull/pkg/store"
@@ -67,7 +65,7 @@ func cachedDigest(s *store.Store, ref, platform string) (string, bool) {
 			// every half-written image as one an older hull had unpacked.
 			// Both are misses; only the diagnosis was wrong.
 			imageDir := s.ImageDir(img.Digest)
-			if fi, err := os.Stat(filepath.Join(imageDir, "rootfs")); err != nil || !fi.IsDir() {
+			if !store.ImageRootPresent(imageDir) {
 				log.Warnf("cached image %s is incomplete (no rootfs); re-pulling", img.Digest)
 			} else {
 				log.Warnf("cached image %s was unpacked by an older hull (layout %d, current %d), "+

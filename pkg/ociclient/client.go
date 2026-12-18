@@ -324,7 +324,7 @@ func (c *Client) PullPlatform(ctx context.Context, ref, platformStr string) (*Pu
 		}
 	}()
 
-	if err := c.materializeImage(tmpDir, layers, totalSize); err != nil {
+	if err := c.materializeImage(ctx, tmpDir, layers, totalSize); err != nil {
 		return nil, err
 	}
 	if err := storeImageConfig(tmpDir, config); err != nil {
@@ -372,7 +372,7 @@ func (c *Client) PullPlatform(ctx context.Context, ref, platformStr string) (*Pu
 		// the staging lock to release it itself.
 		published, err = c.store.CommitPulledImage(digestStr, tmpDir, staging, replaces)
 		if err != nil {
-			return nil, err
+			return nil, c.commitFailure(digestStr, err)
 		}
 		if !published {
 			// Another pull published this digest while this one unpacked, and a

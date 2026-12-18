@@ -489,6 +489,7 @@ func TestCommitPulledImageDisplacesOnlyWhatThePullReplaces(t *testing.T) {
 			t.Fatal("precondition: an empty store has a published image")
 		}
 		seedImage(t, s, testDigest, &ImageMetadata{Ref: "example.com/img:tag"})
+		makeRootFixture(t, s.ImageDir(testDigest))
 		plantSentinel(t, s)
 		staging := plantStaging(t, s, imageDirName(testDigest)+".tmp-1")
 		published, err := s.CommitPulledImage(testDigest, staging, holdStaging(t, staging), replaces)
@@ -509,6 +510,7 @@ func TestCommitPulledImageDisplacesOnlyWhatThePullReplaces(t *testing.T) {
 	t.Run("the image the pull replaces", func(t *testing.T) {
 		s := newTestStore(t)
 		seedImage(t, s, testDigest, &ImageMetadata{Ref: "example.com/img:tag"})
+		makeRootFixture(t, s.ImageDir(testDigest))
 		plantSentinel(t, s)
 		replaces := s.PublishedImage(testDigest)
 		staging := plantStaging(t, s, imageDirName(testDigest)+".tmp-1")
@@ -527,6 +529,7 @@ func TestCommitPulledImageDisplacesOnlyWhatThePullReplaces(t *testing.T) {
 	t.Run("replaced by another pull since the pull started", func(t *testing.T) {
 		s := newTestStore(t)
 		seedImage(t, s, testDigest, &ImageMetadata{Ref: "example.com/img:tag"})
+		makeRootFixture(t, s.ImageDir(testDigest))
 		replaces := s.PublishedImage(testDigest)
 		if replaces == nil {
 			t.Fatal("precondition: the seeded image is not published")
@@ -535,6 +538,7 @@ func TestCommitPulledImageDisplacesOnlyWhatThePullReplaces(t *testing.T) {
 		// Planted while the first image is still there, so the two cannot
 		// share an inode.
 		other := plantStaging(t, s, imageDirName(testDigest)+".tmp-2")
+		makeRootFixture(t, other)
 		if err := WriteImageMetadata(other, &ImageMetadata{Ref: "example.com/img:tag", Digest: testDigest, PulledAt: time.Now()}); err != nil {
 			t.Fatalf("WriteImageMetadata: %v", err)
 		}
