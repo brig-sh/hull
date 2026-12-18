@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/brig-sh/hull/internal/hypervisors"
+	"github.com/brig-sh/hull/internal/isolation"
 	"github.com/brig-sh/hull/pkg/store"
 	"github.com/urfave/cli/v3"
 )
@@ -63,6 +64,20 @@ func checkpointCommand() *cli.Command {
 	}
 }
 
+// refuseProcessRecord refuses command on anything but a microVM: a process
+// instance has no VM state to save, and an isolation this hull does not know
+// is not taken for a microVM.
+func refuseProcessRecord(state *store.InstanceState, command string) error {
+	iso, err := recordedIsolation(state)
+	if err != nil {
+		return err
+	}
+	if iso == isolation.Process {
+		return refusesProcess(command)
+	}
+	return nil
+}
+
 func checkpointInstance(_ context.Context, cmd *cli.Command) error {
 	args := cmd.Args()
 	if args.Len() == 0 {
@@ -77,6 +92,9 @@ func checkpointInstance(_ context.Context, cmd *cli.Command) error {
 	state, err := s.GetInstance(instanceID)
 	if err != nil {
 		return instanceReadError(instanceID, err)
+	}
+	if err := refuseProcessRecord(state, "checkpoint"); err != nil {
+		return err
 	}
 	if state.Status != "running" || state.PID <= 0 {
 		return fmt.Errorf("instance %s is not running", instanceID)
@@ -343,6 +361,9 @@ func restoreInstance(ctx context.Context, cmd *cli.Command) error {
 	state, err := s.GetInstance(instanceID)
 	if err != nil {
 		return instanceReadError(instanceID, err)
+	}
+	if err := refuseProcessRecord(state, "restore"); err != nil {
+		return err
 	}
 	if state.Status == "running" && state.PID > 0 && processIsAVMM(state.PID, state) {
 		return fmt.Errorf("instance %s is still running; stop it first (the checkpoint is kept)", instanceID)

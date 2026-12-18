@@ -60,11 +60,19 @@ func renderInstances(s *store.Store, out io.Writer) error {
 		// `running` forever, is never reaped here, and brig's Running() reads
 		// exactly this table. `stop` already checks the argv before it acts on
 		// a pid; the same check belongs on the read path.
-		if state.PID > 0 && state.Status == "running" && !processIsAVMM(state.PID, state) {
+		//
+		// The check is the one the record's isolation calls for. A record
+		// whose isolation this hull does not know is left as it is.
+		if state.PID <= 0 || state.Status != "running" {
+			continue
+		}
+		if alive, err := instanceAlive(s, state); err == nil && !alive {
 			// Update state in store. The exit status stays nil: the VM
 			// ending on its own carries no observable code.
 			state.Status = "stopped"
 			state.PID = 0
+			// Not alive means no member of the group is left either.
+			state.ProcessGroup = 0
 			if state.ExitedAt.IsZero() {
 				state.ExitedAt = time.Now()
 			}

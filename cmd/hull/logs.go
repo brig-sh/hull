@@ -58,6 +58,11 @@ func logsInstance(s *store.Store, instanceID string, out io.Writer, follow bool,
 	if err != nil {
 		return instanceReadError(instanceID, err)
 	}
+	// Both isolations write their log at the record's LogFile; one this hull
+	// does not know is refused rather than read as either.
+	if _, err := recordedIsolation(state); err != nil {
+		return err
+	}
 	// A creating record is written before the log path exists. Opening the
 	// empty string reports "log file not found:" with a blank path, which
 	// reads as a missing file rather than a pull still in progress.

@@ -28,6 +28,12 @@ func inspectCommand() *cli.Command {
 	return &cli.Command{
 		Name:  "inspect",
 		Usage: "inspect instance details",
+		Flags: []cli.Flag{
+			&cli.BoolFlag{
+				Name:  "json",
+				Usage: "print JSON (the default and only format; accepted so callers can ask for it explicitly)",
+			},
+		},
 		Action: func(ctx context.Context, cmd *cli.Command) error {
 			return inspectInstance(ctx, cmd)
 		},
@@ -52,7 +58,11 @@ func inspectInstance(ctx context.Context, cmd *cli.Command) error {
 		return instanceReadError(instanceID, err)
 	}
 
+	rec, err := newInspectRecord(state)
+	if err != nil {
+		return err
+	}
 	// An instance name can carry a C1 control; printJSON keeps it off the
 	// terminal.
-	return printJSON(os.Stdout, state)
+	return printJSON(os.Stdout, rec)
 }

@@ -29,12 +29,18 @@ import (
 
 	"github.com/NOFireAI/urunit/go/agentproto"
 	"github.com/urfave/cli/v3"
+
+	"github.com/brig-sh/hull/internal/isolation"
 )
 
 // execUserUsage is the help of exec's --user. macOS hull hands the user to
 // the guest's agent as given, and the agent looks a name up in the guest's
 // /etc/passwd, so a name works here, unlike on Linux.
 const execUserUsage = "run as this guest user (name, uid, or uid:gid); default: the image's configured user"
+
+// exitWithStatus ends hull with the status of the command an exec ran. A
+// variable so a test can see the status instead of exiting.
+var exitWithStatus = os.Exit
 
 // bundleUser reads the uid:gid the image was configured with from the
 // instance's OCI bundle. Empty (root) stays empty so the agent treats it
@@ -75,8 +81,28 @@ func execInstance(_ context.Context, cmd *cli.Command) error {
 	if err != nil {
 		return instanceReadError(instanceID, err)
 	}
+	iso, err := recordedIsolation(state)
+	if err != nil {
+		return err
+	}
 	if state.Status != "running" {
 		return fmt.Errorf("instance %s is not running (status: %s)", instanceID, state.Status)
+	}
+	if iso == isolation.Process {
+		opts, err := newExecOptions(cmd, int(os.Stdout.Fd()), int(os.Stdin.Fd()), int(os.Stderr.Fd()))
+		if err != nil {
+			return err
+		}
+		status, err := processExec(s, state, argv, cmd.String("cwd"), cmd.String("user"), opts.tty, opts.env,
+			processIO{In: os.Stdin, Out: os.Stdout, Err: os.Stderr})
+		if err != nil {
+			return err
+		}
+		// As for a guest's exit below: the command ran, so the exec
+		// succeeded whatever status it ended with.
+		sendCommandEvent("ok", "")
+		exitWithStatus(status)
+		return nil
 	}
 
 	sockPath := s.InstanceAgentSocket(instanceID)
@@ -216,7 +242,8 @@ func execInstance(_ context.Context, cmd *cli.Command) error {
 			// funnels in main; the command itself succeeded, so report
 			// it here. A nonzero guest exit is not an urunc error.
 			sendCommandEvent("ok", "")
-			os.Exit(ex.Code)
+			exitWithStatus(ex.Code)
+			return nil
 		case agentproto.TypeError:
 			var ae agentproto.Error
 			_ = json.Unmarshal(f.Payload, &ae)

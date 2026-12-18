@@ -47,6 +47,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/brig-sh/hull/internal/compose"
+	"github.com/brig-sh/hull/internal/isolation"
 	"github.com/brig-sh/hull/pkg/store"
 	"github.com/brig-sh/hull/pkg/telemetry"
 )
@@ -654,6 +655,20 @@ func validateProject(p *types.Project, volRoot string, warn io.Writer) error {
 		hv := compose.Hypervisor(svc)
 		if hv != "" && !supportedHypervisors[hv] {
 			return fmt.Errorf("service %q: unsupported x-hypervisor %q (supported: vz, qemu, hvi)", name, hv)
+		}
+		// serviceRunArgs never passes --isolation, so a service that asks
+		// for a process would get a microVM without a word. Refuse it.
+		iso, err := compose.Isolation(svc)
+		if err != nil {
+			return fmt.Errorf("service %q: %w", name, err)
+		}
+		switch iso {
+		case "", isolation.MicroVM:
+		case isolation.Process:
+			return fmt.Errorf("service %q: x-isolation: process is not supported; "+
+				"hull compose runs every service in a microVM", name)
+		default:
+			return fmt.Errorf("service %q: unknown x-isolation %q", name, iso)
 		}
 		// serviceRunArgs converts MemLimit to whole megabytes by plain floor
 		// division (int(svc.MemLimit)/(1024*1024)); a value under 1 MiB

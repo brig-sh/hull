@@ -189,7 +189,17 @@ func instancesByImage(s *store.Store) (map[string][]imageHolder, error) {
 // The record matters as much as the pid. The nil form of processIsAVMM answers
 // "is any VMM at this pid", which is true for an unrelated VMM that inherited
 // a recycled number; the record adds the started-at comparison `stop` makes.
+//
+// A process instance has no VMM; it is live while instanceAlive says its
+// processes are. A record whose isolation this hull does not know counts as
+// live: nothing it may be using is removed from under it.
 func instanceMayHaveVMM(inst *store.InstanceState) bool {
+	alive, err := instanceAlive(nil, inst)
+	return err != nil || alive
+}
+
+// vmmMayBeLive is instanceMayHaveVMM for a microVM record.
+func vmmMayBeLive(inst *store.InstanceState) bool {
 	if inst.Status == store.StatusStarting && inst.PID == 0 {
 		return true
 	}

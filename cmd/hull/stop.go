@@ -30,6 +30,7 @@ import (
 
 	"github.com/urfave/cli/v3"
 
+	"github.com/brig-sh/hull/internal/isolation"
 	"github.com/brig-sh/hull/internal/qmp"
 	"github.com/brig-sh/hull/pkg/store"
 )
@@ -41,9 +42,29 @@ import (
 // skipped it would have its stop undone within a poll.
 // markIntent persists "a person asked for this" without touching Status, so
 // the supervisor sees the marker for the whole duration of the stop.
+//
+// The marker goes onto the record as it is now, read again, and state takes
+// that record: the copy the stop read first may predate a save of the run's,
+// as a process instance's run saves its pid after its starting record, and
+// saving that copy would put the pid-less record back. A process instance's
+// run saves under its start lock, so the read and the save are made under it.
+// afterStopRead runs once stopInstanceIn has read the record, a seam so a
+// test can land a run's save between that read and the stop's first write.
+var afterStopRead = func() {}
+
 func markIntent(s *store.Store, state *store.InstanceState) {
 	if state.StoppedByUser {
 		return
+	}
+	if state.Isolation == isolation.Process {
+		if unlock, err := lockProcessStart(s, state.ID); err == nil {
+			defer unlock()
+		} else {
+			log.Debugf("instance %s: %v", state.ID, err)
+		}
+	}
+	if cur, err := s.GetInstance(state.ID); err == nil {
+		*state = *cur
 	}
 	state.StoppedByUser = true
 	_ = s.SaveInstance(state)
@@ -98,8 +119,25 @@ func stopInstanceIn(s *store.Store, instanceID string, timeoutSecs int) error {
 	if err != nil {
 		return instanceReadError(instanceID, err)
 	}
+	afterStopRead()
+	// Refused before anything is written: a record this hull does not know
+	// the isolation of is not stopped as either kind.
+	iso, err := recordedIsolation(state)
+	if err != nil {
+		return err
+	}
 
-	if state.Status == "stopped" {
+	// A process instance's record can say stopped while a process of it is
+	// left: one an exec started outlived the run's, or one would not die at
+	// the last stop. The record is not the word on it; its processes are.
+	stoppedButAlive := false
+	if iso == isolation.Process && state.Status == "stopped" {
+		if stoppedButAlive, err = instanceAlive(s, state); err != nil {
+			return err
+		}
+	}
+
+	if state.Status == "stopped" && !stoppedButAlive {
 		// Still record the intent. The natural operator sequence is: the
 		// service crashed, 'ps' reaped the record, and 'stop' is run to keep
 		// it down -- and without the marker the supervisor undoes that at the
@@ -139,6 +177,32 @@ func stopInstanceIn(s *store.Store, instanceID string, timeoutSecs int) error {
 			clearIntent(s, instanceID)
 		}
 	}()
+
+	if iso == isolation.Process {
+		// A process instance has no VMM to ask: its whole tree is frozen,
+		// then killed. A "starting" record with no pid is a run that died
+		// before recording one; its processes are still found by the group,
+		// the exec records and the instance token.
+		pidless := state.PID <= 0 && state.Status == store.StatusStarting
+		if pidless {
+			log.Warnf("instance %s never got past starting, so no pid was recorded; "+
+				"marking it stopped", instanceID)
+		}
+		// The kill is not graceful, so --timeout only bounds the wait for
+		// the killed processes to go; a zero would report every one of them.
+		wait := max(time.Duration(timeout)*time.Second, time.Second)
+		err := processStop(s, state, wait)
+		stopped = true
+		if err != nil {
+			return err
+		}
+		if pidless {
+			fmt.Printf("Instance %s marked as stopped\n", instanceID)
+		} else {
+			fmt.Printf("Instance %s stopped\n", instanceID)
+		}
+		return nil
+	}
 
 	if state.PID <= 0 {
 		// A record still at "starting" with no pid is a run that died between

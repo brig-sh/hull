@@ -26,6 +26,7 @@ import (
 
 	"github.com/urfave/cli/v3"
 
+	"github.com/brig-sh/hull/internal/isolation"
 	"github.com/brig-sh/hull/pkg/store"
 )
 
@@ -56,6 +57,13 @@ func removeInstanceIn(s *store.Store, instanceID string, force bool) error {
 	state, err := s.GetInstance(instanceID)
 	if err != nil {
 		return removeWedgedInstance(s, instanceID, err)
+	}
+	iso, err := recordedIsolation(state)
+	if err != nil {
+		return err
+	}
+	if iso == isolation.Process {
+		return removeProcessInstance(s, state, force)
 	}
 
 	// Check if running and force flag is set. "starting" counts as running the
@@ -96,6 +104,30 @@ func removeInstanceIn(s *store.Store, instanceID string, force bool) error {
 	}
 
 	fmt.Printf("Instance %s removed\n", instanceID)
+	return nil
+}
+
+// removeProcessInstance removes a process instance. One with any process
+// left is refused without --force; with it, the tree is stopped first, and a
+// process that would not go keeps the directory, which is its home and tmp.
+func removeProcessInstance(s *store.Store, state *store.InstanceState, force bool) error {
+	alive, err := instanceAlive(s, state)
+	if err != nil {
+		return err
+	}
+	if alive {
+		if !force {
+			return fmt.Errorf("instance is running, use --force to stop it first")
+		}
+		if err := processStop(s, state, forceKillGrace); err != nil {
+			return fmt.Errorf("%w; not removing its directory while it may still be using it", err)
+		}
+	}
+	clearInstanceFlags(s.InstanceDir(state.ID))
+	if err := s.DeleteInstance(state.ID); err != nil {
+		return fmt.Errorf("failed to remove instance: %w", err)
+	}
+	fmt.Printf("Instance %s removed\n", state.ID)
 	return nil
 }
 

@@ -28,6 +28,7 @@ import (
 
 	"github.com/urfave/cli/v3"
 
+	"github.com/brig-sh/hull/internal/procinit"
 	"github.com/brig-sh/hull/pkg/store"
 )
 
@@ -50,9 +51,31 @@ const (
 // whatever they chose, since the matcher reads argv from the kernel.
 const SleepChildEnv = "HULL_TEST_SLEEP_CHILD"
 
+// RunAsHullEnv makes a re-exec'd test binary run as the hull CLI, its
+// arguments hull's. The pseudo-terminal tests start it from a shell on a
+// terminal, as a user starts hull.
+const RunAsHullEnv = "HULL_TEST_RUN_AS_HULL"
+
+// initExecutableEnv names the binary a test binary re-executed as hull
+// (RunAsHullEnv) runs as a process instance's init, in place of its own path
+// (liveInit).
+const initExecutableEnv = "HULL_TEST_INIT_EXECUTABLE"
+
 func TestMain(m *testing.M) {
+	// The init inherits its command's environment, so the variables below
+	// can be set in an init's process too. The argument check comes first.
+	if len(os.Args) > 1 && os.Args[1] == procinit.CommandName {
+		os.Exit(procinit.Main(os.Args[2:]))
+	}
 	if os.Getenv(SleepChildEnv) != "" {
 		time.Sleep(time.Hour)
+		os.Exit(0)
+	}
+	if os.Getenv(RunAsHullEnv) != "" {
+		if exe := os.Getenv(initExecutableEnv); exe != "" {
+			initExecutable = func() (string, error) { return exe, nil }
+		}
+		main()
 		os.Exit(0)
 	}
 	if os.Getenv(SelfExecChildEnv) != "" {

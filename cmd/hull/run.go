@@ -39,6 +39,7 @@ import (
 	"github.com/brig-sh/hull/internal/bootassets"
 	"github.com/brig-sh/hull/internal/hypervisors"
 	"github.com/brig-sh/hull/internal/initrd"
+	"github.com/brig-sh/hull/internal/isolation"
 	"github.com/brig-sh/hull/internal/qmp"
 	"github.com/brig-sh/hull/internal/unikernels"
 	"github.com/brig-sh/hull/pkg/ociclient"
@@ -115,8 +116,9 @@ func runCommand() *cli.Command {
 				Usage: "with --detach, wait before returning: on NAT networking for the DHCP lease, to record the address; on a gateway, to check the guest took the address it was given",
 			},
 			&cli.StringFlag{
-				Name:  "gateway-sock",
-				Usage: "join the user-mode network gateway at this control socket (Vz, HVI, or QEMU)",
+				Name: "gateway-sock",
+				Usage: "join the user-mode network gateway at this control socket (Vz, HVI, or QEMU); " +
+					"a process instance joins it as an HTTP proxy member",
 			},
 			&cli.StringFlag{
 				Name:  "gateway-cidr",
@@ -139,6 +141,13 @@ func runCommand() *cli.Command {
 				Value: ociclient.DefaultPlatform,
 				Usage: "image platform to pull, e.g. linux/amd64 for the Rosetta path",
 			},
+			isolationFlag(),
+			allowLoopbackPortFlag(),
+			volumeFlag(),
+			execHostFlag(),
+			execHostDirFlag(),
+			initFlag(),
+			idleFlag(),
 		},
 		Action: func(ctx context.Context, cmd *cli.Command) error {
 			return runInstance(ctx, cmd)
@@ -149,20 +158,57 @@ func runCommand() *cli.Command {
 // notifyRunSignals preserves an inherited ignored SIGHUP, such as under
 // nohup: registering it with NotifyContext would enable it again.
 func notifyRunSignals(ctx context.Context) (context.Context, context.CancelFunc) {
-	signals := []os.Signal{syscall.SIGINT, syscall.SIGTERM}
+	return notifyRunSignalsSet(ctx, syscall.SIGINT)
+}
+
+// notifyRunSignalsSet is notifyRunSignals with the given interrupt signals
+// besides SIGTERM and SIGHUP.
+func notifyRunSignalsSet(ctx context.Context, interrupts ...os.Signal) (context.Context, context.CancelFunc) {
+	signals := append(interrupts, syscall.SIGTERM)
 	if !signal.Ignored(syscall.SIGHUP) {
 		signals = append(signals, syscall.SIGHUP)
 	}
 	return signal.NotifyContext(ctx, signals...)
 }
 
+// notifyForegroundProcessSignals is notifyRunSignals for a foreground process
+// run, with SIGQUIT besides. On a terminal the process runs on a pseudo-
+// terminal of its own, so a Ctrl-C typed there reaches the program alone,
+// and the program decides what to do with it. A signal that reaches hull was
+// sent to hull, by a supervisor, timeout(1) or a terminal hull relays without
+// a pseudo-terminal, and it stops the whole tree.
+func notifyForegroundProcessSignals(ctx context.Context) (context.Context, context.CancelFunc) {
+	return notifyRunSignalsSet(ctx, syscall.SIGINT, syscall.SIGQUIT)
+}
+
 func runInstance(ctx context.Context, cmd *cli.Command) error {
+	// The isolation decides which flags mean anything, so a flag the run
+	// cannot honour is refused before any other check reads it.
+	iso, err := isolation.Parse(cmd.String("isolation"))
+	if err != nil {
+		return err
+	}
+	if err := checkProcessRunFlags(cmd); err != nil {
+		return err
+	}
 	args := cmd.Args()
-	if args.Len() == 0 {
+	execHost := cmd.String("exec-host")
+	if args.Len() == 0 && execHost == "" {
 		return errors.New("image reference required")
 	}
 
-	imageRef := args.First()
+	// With --exec-host every argument is the host binary's.
+	imageRef := ""
+	if execHost == "" {
+		imageRef = args.First()
+	}
+	if iso == isolation.Process && imageRef != "" {
+		if info, err := os.Stat(imageRef); err == nil && info.IsDir() {
+			if _, err := os.Stat(filepath.Join(imageRef, "config.json")); err == nil {
+				return errors.New("a process instance runs an image, not a local bundle")
+			}
+		}
+	}
 	detach := cmd.Bool("detach")
 	netMode := cmd.String("net")
 	pullPolicy := cmd.String("pull")
@@ -194,14 +240,17 @@ func runInstance(ctx context.Context, cmd *cli.Command) error {
 	addHosts := cmd.StringSlice("add-host")
 	gatewaySock := cmd.String("gateway-sock")
 	gatewayIP := cmd.String("gateway-cidr")
-	if (gatewaySock == "") != (gatewayIP == "") {
+	// The two checks below are about a microVM's NIC. A process instance has
+	// none: it joins the gateway as a proxy member with no address, and its
+	// --net is always none.
+	if iso != isolation.Process && (gatewaySock == "") != (gatewayIP == "") {
 		return errors.New("--gateway-sock and --gateway-cidr must be used together")
 	}
 	// Two contradictory instructions about the same NIC. Whichever one gets
 	// silently dropped, somebody gets a sandbox with different connectivity
 	// than they asked for, and `--net none` is the one it is dangerous to lose
 	// -- so neither is guessed at.
-	if netMode == "none" && gatewaySock != "" {
+	if iso != isolation.Process && netMode == "none" && gatewaySock != "" {
 		return errors.New("--net none cannot be combined with --gateway-sock: one asks for no " +
 			"network device at all and the other attaches the guest to the gateway")
 	}
@@ -249,7 +298,13 @@ func runInstance(ctx context.Context, cmd *cli.Command) error {
 	// Interruption during preparation must return through the cleanup below.
 	// Keep this context through launch so a signal at the end of preparation
 	// cannot be lost before the VMM's shutdown handling takes over.
-	ctx, stopSignals := notifyRunSignals(ctx)
+	var ctxStop context.CancelFunc
+	if iso == isolation.Process && !detach {
+		ctx, ctxStop = notifyForegroundProcessSignals(ctx)
+	} else {
+		ctx, ctxStop = notifyRunSignals(ctx)
+	}
+	stopSignals := ctxStop
 	defer stopSignals()
 
 	// Load or create store
@@ -287,12 +342,37 @@ func runInstance(ctx context.Context, cmd *cli.Command) error {
 	// healthy run as "unreadable", the same word a corrupt state file earns,
 	// right next to the documented advice that `hull rm` clears one. See
 	// store.StatusCreating.
-	if err := s.SaveInstance(&store.InstanceState{
+	creating := &store.InstanceState{
 		ID:        instanceName,
 		Status:    store.StatusCreating,
 		StartTime: time.Now(),
-	}); err != nil {
+	}
+	if iso == isolation.Process {
+		creating.Isolation = isolation.Process
+	}
+	if err := s.SaveInstance(creating); err != nil {
 		return fmt.Errorf("failed to record instance before the pull: %w", err)
+	}
+	if iso == isolation.Process {
+		run := processRun{
+			name:        instanceName,
+			imageRef:    imageRef,
+			hostBinary:  execHost,
+			pullPolicy:  pullPolicy,
+			gatewaySock: gatewaySock,
+			init:        cmd.String("init"),
+			idle:        cmd.Bool("idle"),
+			env:         envOverrides,
+			volumes:     cmd.StringSlice("volume"),
+			ports:       cmd.IntSlice("allow-loopback-port"),
+			detach:      detach,
+		}
+		if execHost != "" {
+			run.args = args.Slice()
+		} else if args.Len() > 1 {
+			run.args = args.Slice()[1:]
+		}
+		return runProcessInstance(ctx, cmd, s, client, run, &instanceStarted)
 	}
 
 	bundleDir := s.InstanceBundleDir(instanceName)
