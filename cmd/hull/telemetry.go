@@ -30,6 +30,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/brig-sh/hull/internal/isolation"
 	"github.com/brig-sh/hull/pkg/store"
 	"github.com/brig-sh/hull/pkg/telemetry"
 	"github.com/urfave/cli/v3"
@@ -179,10 +180,20 @@ func queueCrash(recovered any, stack []byte) {
 // validated: a crash on the way can carry whatever was written there.
 func knownBackend(backend string) string {
 	switch backend {
-	case "", "qemu", "vz", "hvi":
+	case "", "qemu", "vz", "hvi", isolation.Process:
 		return backend
 	}
 	return unknownCommand
+}
+
+// telemetryBackendOf is the backend an instance's events carry: its VMM, or
+// "process" for a process instance, which has none. The start event of a
+// process run reports the same word, so start and end agree.
+func telemetryBackendOf(state *store.InstanceState) string {
+	if state.Isolation == isolation.Process {
+		return isolation.Process
+	}
+	return state.Backend
 }
 
 // sendCommandEvent reports how this invocation ended. Called from the
@@ -271,7 +282,7 @@ func sendEndOnce(s *store.Store, state *store.InstanceState) {
 	if !state.StartTime.IsZero() {
 		dur = end.Sub(state.StartTime)
 	}
-	sendEndEvent(state.Backend, dur)
+	sendEndEvent(telemetryBackendOf(state), dur)
 }
 
 // Metrics sampling cadence. A rate needs two readings, so the first tick

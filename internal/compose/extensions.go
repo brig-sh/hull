@@ -20,6 +20,9 @@ const (
 	XHypervisorKey = "x-hypervisor"
 	XOneShotKey    = "x-oneshot"
 	xHealthTCPKey  = "x-healthcheck-tcp"
+	// XIsolationKey is read so a file that asks for process isolation is
+	// refused by name instead of being run as microVMs.
+	XIsolationKey = "x-isolation"
 )
 
 // HealthTCP mirrors the bespoke healthTCP (cmd/hull/compose.go:453):
@@ -64,6 +67,21 @@ func Hypervisor(svc types.ServiceConfig) string {
 	}
 	s, _ := v.(string)
 	return s
+}
+
+// Isolation returns the service's x-isolation value, or "" when the key is
+// absent. A value that is not a string is an error: read as absent, it
+// would run the service as a microVM with no word about the key.
+func Isolation(svc types.ServiceConfig) (string, error) {
+	v, ok := svc.Extensions[XIsolationKey]
+	if !ok {
+		return "", nil
+	}
+	s, ok := v.(string)
+	if !ok {
+		return "", fmt.Errorf("x-isolation: want a string, got %v (%T)", v, v)
+	}
+	return s, nil
 }
 
 // OneShot reports whether the service declares x-oneshot: true.

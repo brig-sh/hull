@@ -217,3 +217,26 @@ func TestTelemetryStateLivesOutsideTheDefaultStore(t *testing.T) {
 		}
 	}
 }
+
+func TestKnownBackendProcess(t *testing.T) {
+	if got := knownBackend("process"); got != "process" {
+		t.Errorf("knownBackend(process) = %q", got)
+	}
+	if got := knownBackend("appcontainer"); got != unknownCommand {
+		t.Errorf("knownBackend(appcontainer) = %q, want %q", got, unknownCommand)
+	}
+}
+
+// A process instance has no VMM, so its events name the isolation; start
+// and end must carry the same word.
+func TestTelemetryBackendOf(t *testing.T) {
+	if got := telemetryBackendOf(&store.InstanceState{Isolation: "process"}); got != "process" {
+		t.Errorf("process record: %q", got)
+	}
+	if got := telemetryBackendOf(&store.InstanceState{Backend: "vz"}); got != "vz" {
+		t.Errorf("vz record: %q", got)
+	}
+	if got := telemetryBackendOf(&store.InstanceState{Isolation: "microvm", Backend: "hvi"}); got != "hvi" {
+		t.Errorf("hvi record: %q", got)
+	}
+}

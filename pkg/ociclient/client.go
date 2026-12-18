@@ -23,8 +23,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/brig-sh/hull/internal/imageplatform"
 	"github.com/brig-sh/hull/pkg/store"
@@ -33,6 +37,44 @@ import (
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 )
+
+// indexPlatforms lists the os/arch[/variant] entries of an image index, sorted,
+// leaving out the unknown/unknown entries that carry attestations.
+func indexPlatforms(desc *remote.Descriptor) ([]string, error) {
+	idx, err := desc.ImageIndex()
+	if err != nil {
+		return nil, err
+	}
+	m, err := idx.IndexManifest()
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, d := range m.Manifests {
+		if d.Platform == nil || (d.Platform.OS == "unknown" && d.Platform.Architecture == "unknown") {
+			continue
+		}
+		v := printablePlatformField(d.Platform.OS) + "/" + printablePlatformField(d.Platform.Architecture)
+		if d.Platform.Variant != "" {
+			v += "/" + printablePlatformField(d.Platform.Variant)
+		}
+		out = append(out, v)
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// printablePlatformField is one field of an index entry's platform as an
+// error may print it. The registry writes the field, and the error reaches
+// the user's terminal, so a field with a control character, or one that is
+// not valid UTF-8, is quoted with its bytes escaped: an escape sequence in it
+// would otherwise drive the terminal.
+func printablePlatformField(s string) string {
+	if utf8.ValidString(s) && !strings.ContainsFunc(s, func(r rune) bool { return !unicode.IsPrint(r) }) {
+		return s
+	}
+	return strconv.QuoteToASCII(s)
+}
 
 // Client provides OCI image operations
 type Client struct {
@@ -128,6 +170,12 @@ func (c *Client) PullPlatform(ctx context.Context, ref, platformStr string) (*Pu
 	}
 	img, err := desc.Image()
 	if err != nil {
+		if desc.MediaType.IsIndex() {
+			if have, perr := indexPlatforms(desc); perr == nil {
+				return nil, fmt.Errorf("image %s has no %s variant; its index carries %s: %w",
+					ref, platformStr, strings.Join(have, ", "), err)
+			}
+		}
 		return nil, fmt.Errorf("failed to pull image %s: %w", ref, err)
 	}
 

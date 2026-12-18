@@ -123,7 +123,7 @@ services:
 		"networks":          `warning: compose: ignoring unsupported key "services.web.networks": every service joins the single flat project network; per-service network selection is ignored`,
 		"healthcheck.bogus": `warning: compose: ignoring unsupported key "services.web.healthcheck.bogus": not supported by hull compose; the exec probe reads test, interval, timeout, retries, start_period and disable`,
 		"labels":            `warning: compose: ignoring unsupported key "services.web.labels": not supported by hull compose (see docs/compose.md for the supported service keys)`,
-		"x-unknown":         `warning: compose: ignoring unsupported key "services.web.x-unknown": unknown extension key; hull compose defines only x-hypervisor and x-healthcheck-tcp`,
+		"x-unknown":         `warning: compose: ignoring unsupported key "services.web.x-unknown": unknown extension key; hull compose defines only x-hypervisor, x-healthcheck-tcp, x-oneshot and x-isolation`,
 		// The same unsupported key on a second service must warn again: a
 		// regression that deduped by bare key name across services would
 		// otherwise pass.
@@ -244,4 +244,22 @@ services:
 	included := filepath.Join(dir, "included.yaml")
 	want := `warning: compose: ` + included + `: ignoring unsupported key "networks": every service joins one flat project network; set its range with 'compose up --subnet CIDR'`
 	wantWarning(t, warn.String(), want)
+}
+
+// x-isolation is read (and refused unless it says microvm), so it must not
+// be reported as dropped, and the typo hint has to name it.
+func TestWarnKnowsXIsolation(t *testing.T) {
+	var warn bytes.Buffer
+	WarnUnsupportedKeys(&warn, []byte(`
+services:
+  web:
+    image: img:1
+    x-isolation: microvm
+`), "")
+	if warn.Len() != 0 {
+		t.Fatalf("x-isolation warned:\n%s", warn.String())
+	}
+	if hint := serviceKeyHint("x-isolate"); !strings.Contains(hint, "x-isolation") {
+		t.Fatalf("hint %q does not name x-isolation", hint)
+	}
 }

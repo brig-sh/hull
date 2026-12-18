@@ -215,3 +215,47 @@ func TestHealthTCPProbeBudget(t *testing.T) {
 		})
 	}
 }
+
+func TestIsolationExtension(t *testing.T) {
+	dir := t.TempDir()
+	f := writeFile(t, dir, "compose.yaml", `
+services:
+  vm:
+    image: img
+    x-isolation: microvm
+  proc:
+    image: img
+    x-isolation: process
+  none:
+    image: img
+  odd:
+    image: img
+    x-isolation: 3
+  flag:
+    image: img
+    x-isolation: true
+`)
+	p, err := Load(context.Background(), Options{Files: []string{f}, ProjectName: "iso", WorkingDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"vm": "microvm", "proc": "process", "none": ""} {
+		svc, err := p.GetService(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := Isolation(svc); err != nil || got != want {
+			t.Errorf("%s: Isolation = %q, %v; want %q", name, got, err, want)
+		}
+	}
+	// A value that is not a string is an error, not an absent key.
+	for _, name := range []string{"odd", "flag"} {
+		svc, err := p.GetService(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := Isolation(svc); err == nil || !strings.Contains(err.Error(), "want a string") {
+			t.Errorf("%s: Isolation = %q, %v; want an error", name, got, err)
+		}
+	}
+}

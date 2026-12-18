@@ -34,7 +34,7 @@ var supportedServiceKeys = map[string]bool{
 	"environment": true, "depends_on": true, "mem_limit": true,
 	"cpus": true, "volumes": true, "ports": true,
 	"x-hypervisor": true, "x-healthcheck-tcp": true, "env_file": true,
-	"x-oneshot": true, "restart": true, "profiles": true,
+	"x-oneshot": true, "x-isolation": true, "restart": true, "profiles": true,
 	"healthcheck": true, "post_start": true, "pre_stop": true,
 	// extends is resolved by compose-go during Load, before this walk ever
 	// sees the raw YAML: the service it names is merged in already, so the
@@ -249,7 +249,7 @@ func serviceKeyHint(key string) string {
 		return h
 	}
 	if strings.HasPrefix(key, "x-") {
-		return "unknown extension key; hull compose defines only x-hypervisor and x-healthcheck-tcp"
+		return "unknown extension key; hull compose defines only x-hypervisor, x-healthcheck-tcp, x-oneshot and x-isolation"
 	}
 	return "not supported by hull compose (see docs/compose.md for the supported service keys)"
 }

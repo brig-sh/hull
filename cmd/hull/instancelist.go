@@ -19,8 +19,11 @@ import (
 	"fmt"
 	"io"
 	"strconv"
+	"strings"
 	"text/tabwriter"
+	"unicode"
 
+	"github.com/brig-sh/hull/internal/isolation"
 	"github.com/brig-sh/hull/pkg/store"
 )
 
@@ -33,7 +36,7 @@ func writeInstanceTable(out io.Writer, instances []*store.InstanceState) error {
 
 	// Create table output
 	w := tabwriter.NewWriter(out, 4, 8, 2, ' ', 0)
-	_, _ = fmt.Fprintln(w, "ID\tSTATUS\tEXIT\tPID\tIP\tCREATED")
+	_, _ = fmt.Fprintln(w, "ID\tSTATUS\tEXIT\tPID\tIP\tCREATED\tISOLATION")
 
 	for _, state := range instances {
 		// "-" is an honest rendering of "ended without a reportable
@@ -64,17 +67,40 @@ func writeInstanceTable(out io.Writer, instances []*store.InstanceState) error {
 		if !state.StartTime.IsZero() {
 			created = state.StartTime.Format("2006-01-02 15:04:05")
 		}
-		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n",
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
 			state.ID,
 			state.Status,
 			exitStr,
 			pidStr,
 			ip,
 			created,
+			isolationCell(state),
 		)
 	}
 
 	return w.Flush()
+}
+
+// isolationCell is a row's ISOLATION: "-" for a record that could not be
+// read, since nothing is known about it; the isolation of a readable one,
+// microvm when it carries none; and, for one this hull does not know, the
+// recorded word itself, so ps still lists the row and says what it is. A
+// recorded word that would break the row (a space, a tab, a control) reads
+// as "unknown": the table is split into fields by whoever parses it.
+func isolationCell(state *store.InstanceState) string {
+	if state.Status == store.StatusUnreadable {
+		return "-"
+	}
+	iso, err := isolation.OfRecord(state.Isolation)
+	if err == nil {
+		return iso
+	}
+	if strings.ContainsFunc(state.Isolation, func(r rune) bool {
+		return !strconv.IsPrint(r) || unicode.IsSpace(r)
+	}) {
+		return "unknown"
+	}
+	return state.Isolation
 }
 
 // instanceReadError reports a GetInstance failure.

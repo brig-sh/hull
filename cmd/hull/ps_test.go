@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -29,6 +30,76 @@ func psRow(t *testing.T, s *store.Store, id string) string {
 	}
 	t.Fatalf("no row for %s in:\n%s", id, out.String())
 	return ""
+}
+
+// psColumns are the column names `hull ps` prints, in order.
+var psColumns = []string{"ID", "STATUS", "EXIT", "PID", "IP", "CREATED", "ISOLATION"}
+
+// psCell returns the cell of column for id, by the column's index in the
+// header. Splitting the row on whitespace would not do: the PID cell of a
+// row with no pid is empty, and the fields after it would shift left.
+func psCell(t *testing.T, s *store.Store, id, column string) string {
+	t.Helper()
+	var out bytes.Buffer
+	if err := renderInstances(s, &out); err != nil {
+		t.Fatalf("ps: %v", err)
+	}
+	lines := strings.Split(out.String(), "\n")
+	header := lines[0]
+	if got := strings.Fields(header); !slices.Equal(got, psColumns) {
+		t.Fatalf("ps header %q, want %q", got, psColumns)
+	}
+	idx := slices.Index(psColumns, column)
+	if idx < 0 {
+		t.Fatalf("no column %s", column)
+	}
+	start := strings.Index(header, column)
+	end := -1
+	if idx+1 < len(psColumns) {
+		end = strings.Index(header, psColumns[idx+1])
+	}
+	for _, line := range lines[1:] {
+		if !strings.HasPrefix(line, id+" ") {
+			continue
+		}
+		if start > len(line) {
+			return ""
+		}
+		if end < 0 || end > len(line) {
+			return strings.TrimSpace(line[start:])
+		}
+		return strings.TrimSpace(line[start:end])
+	}
+	t.Fatalf("no row for %s in:\n%s", id, out.String())
+	return ""
+}
+
+// The ISOLATION column comes last, so every column before it keeps its place.
+// An old record reads microvm; a value this hull does not know is shown as
+// recorded rather than hidden, and an unreadable row has nothing to show.
+func TestPsIsolationColumn(t *testing.T) {
+	s := storeWithInstance(t, "old", &store.InstanceState{ID: "old", Status: "stopped"})
+	for id, iso := range map[string]string{"proc": "process", "future": "appcontainer", "spaced": "app container"} {
+		if _, err := s.CreateInstance(id); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SaveInstance(&store.InstanceState{ID: id, Status: "stopped", Isolation: iso}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.CreateInstance("broken"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.InstanceDir("broken"), "state.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]string{
+		"old": "microvm", "proc": "process", "future": "appcontainer", "spaced": "unknown", "broken": "-",
+	} {
+		if got := psCell(t, s, id, "ISOLATION"); got != want {
+			t.Errorf("%s: ISOLATION %q, want %q", id, got, want)
+		}
+	}
 }
 
 // `ps` used to ask only whether *some* process holds the recorded pid. Pid
@@ -98,8 +169,8 @@ func TestPsShowsAnUnreadableRecordWithoutRewritingIt(t *testing.T) {
 	}
 	// CREATED has no time to show. Year 1 reads as a real timestamp; "-"
 	// matches the empty IP cell.
-	if strings.Contains(row, "0001-01-01") || !strings.HasSuffix(strings.TrimRight(row, " \t"), "-") {
-		t.Fatalf("unreadable CREATED column: %q", row)
+	if created := psCell(t, s, "broken", "CREATED"); strings.Contains(row, "0001-01-01") || created != "-" {
+		t.Fatalf("unreadable CREATED column %q: %q", created, row)
 	}
 	after, err := os.ReadFile(path)
 	if err != nil {

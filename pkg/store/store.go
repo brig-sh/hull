@@ -89,10 +89,11 @@ type InstanceState struct {
 	// restart it whatever its policy says: docker's restart manager makes the
 	// same distinction, and without it "stop" is undone within a poll.
 	StoppedByUser bool `json:"stoppedByUser,omitempty"`
-	// Backend is the VMM type (qemu | vz) this instance ran under,
+	// Backend is the VMM type (qemu | vz | hvi) this instance ran under,
 	// persisted so telemetry can tag the `metrics` and `end` events a
 	// later `exec` attach or `stop` emits. Empty on instances created
-	// before this field existed.
+	// before this field existed, and on a process instance, which has no
+	// VMM.
 	Backend string `json:"backend,omitempty"`
 	// Network is the network an instance on Linux was run with: none, the
 	// --net mode that attached it, such as shared, or gateway, for one on a
@@ -108,6 +109,59 @@ type InstanceState struct {
 	// TelemetryEndSent guards the telemetry `end` event to exactly once
 	// across the foreground exit path and `stop`.
 	TelemetryEndSent bool `json:"telemetryEndSent,omitempty"`
+	// Isolation is the substrate the instance runs on: microvm or process.
+	// Empty on a record from before the field existed, which was a
+	// microVM. A value this hull does not know is refused by every command
+	// that would act on the instance.
+	Isolation string `json:"isolation,omitempty"`
+	// ProcessStart is the kernel's start time of PID when a process
+	// instance launched, so a recycled pid is never taken for the
+	// instance's process.
+	ProcessStart string `json:"processStart,omitempty"`
+	// ProcessGroup is the process group a process instance runs in, equal
+	// to its PID, detached or not. A child that outlives the root is still
+	// found by it.
+	ProcessGroup int `json:"processGroup,omitempty"`
+	// ProcessToken is a random value that names the marker file of a
+	// process instance, written before the first process starts. Only the
+	// instance's sandbox lets a process read that file, so a process
+	// adopted by launchd that left the instance's group is still found by
+	// asking the kernel what its sandbox allows.
+	ProcessToken string `json:"processToken,omitempty"`
+	// LoopbackPorts are the localhost TCP ports a process instance may
+	// connect to.
+	LoopbackPorts []int `json:"loopbackPorts,omitempty"`
+	// LoopbackAddr is the address a process instance reaches its allowed
+	// loopback ports at, which the workload also finds in
+	// HULL_LOOPBACK_ADDR: 127.0.0.1 on macOS. Empty on Linux, where the
+	// container has a network of its own.
+	LoopbackAddr string `json:"loopbackAddr,omitempty"`
+	// Volumes are the host directories a process instance may use, as
+	// real paths, written "/p" or "/p:ro".
+	Volumes []string `json:"volumes,omitempty"`
+	// HostBinary is the real absolute path of the host binary a process
+	// instance runs in place of an image.
+	HostBinary string `json:"hostBinary,omitempty"`
+	// HostBinaryDigest is HostBinary's digest when the run recorded it,
+	// "sha256:<hex>"; every start and exec checks the binary against it.
+	HostBinaryDigest string `json:"hostBinaryDigest,omitempty"`
+	// Init is the first process of a process instance: hull for hull's
+	// init, urunit, or none for the command itself. Empty on a microVM and
+	// on a record an older hull wrote.
+	Init string `json:"init,omitempty"`
+	// Idle is true when a process instance runs hull's init with no
+	// command, by --idle: the image's entrypoint and cmd are not run.
+	Idle bool `json:"idle,omitempty"`
+	// ProxyAddr is the address of the gateway proxy member a process
+	// instance on macOS uses, which the workload finds in HTTP_PROXY and
+	// HTTPS_PROXY. Empty when it joined no gateway.
+	ProxyAddr string `json:"proxyAddr,omitempty"`
+	// Userns is on when a process instance on Linux runs in a user
+	// namespace, and off when it runs without one. Empty elsewhere.
+	Userns string `json:"userns,omitempty"`
+	// UsernsFallback is why a process instance on Linux runs without a
+	// user namespace, when Userns is off.
+	UsernsFallback string `json:"usernsFallback,omitempty"`
 }
 
 // StatusStarting marks the one moment an instance has no pid to record: the
