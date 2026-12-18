@@ -236,7 +236,7 @@ func dnsReply(t *testing.T, m *member) *dns.Msg {
 
 func TestDNSOverTheVirtualNetwork(t *testing.T) {
 	resolver := newFakeResolver(map[string][]net.IPAddr{"example.com": v4addrs("93.184.216.34")})
-	n, err := New(Config{
+	n, err := newTestNetwork(t, Config{
 		MTU:               1500,
 		Subnet:            testSubnet,
 		GatewayIP:         testGatewayIP,
@@ -424,7 +424,7 @@ func TestDNSAnswerTTLMatchesThePin(t *testing.T) {
 func TestEgressHostGlobEndToEnd(t *testing.T) {
 	policy := mustPolicy(t, "deny", []string{"host=*.example.com"}, nil)
 	dials := make(chan dialed, 16)
-	n, err := New(Config{
+	n, err := newTestNetwork(t, Config{
 		MTU:               1500,
 		Subnet:            testSubnet,
 		GatewayIP:         testGatewayIP,

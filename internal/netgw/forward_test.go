@@ -76,7 +76,7 @@ func TestParseForwardRefusesWhatCannotBeInstalled(t *testing.T) {
 // bookkeeping alone.
 func forwardNetwork(t *testing.T, start ...Forward) *Network {
 	t.Helper()
-	n, err := New(Config{
+	n, err := newTestNetwork(t, Config{
 		MTU:               1500,
 		Subnet:            testSubnet,
 		GatewayIP:         testGatewayIP,
@@ -175,7 +175,7 @@ func startupNetworkFresh(t *testing.T, f Forward) (*Network, string) {
 		f := f
 		f.Local += ":" + port
 		var n *Network
-		n, err = New(Config{
+		n, err = newTestNetwork(t, Config{
 			MTU:               1500,
 			Subnet:            testSubnet,
 			GatewayIP:         testGatewayIP,
@@ -381,7 +381,7 @@ func TestStartupForwardsAreListedLikeAnyOther(t *testing.T) {
 }
 
 func TestNewRefusesAStartupForwardItCannotInstall(t *testing.T) {
-	_, err := New(Config{
+	_, err := newTestNetwork(t, Config{
 		MTU:               1500,
 		Subnet:            testSubnet,
 		GatewayIP:         testGatewayIP,

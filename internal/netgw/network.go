@@ -30,6 +30,7 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"net/netip"
 	"strconv"
 	"time"
 
@@ -91,6 +92,9 @@ type Config struct {
 	// clock keeps the deadline of a swapped egress policy. Tests replace
 	// it; nil means the system's.
 	clock clock
+	// interfaceAddrs lists the host's own addresses for the proxy and the
+	// forwarders. Tests replace it; nil means net.InterfaceAddrs.
+	interfaceAddrs func() ([]net.Addr, error)
 }
 
 // Network is a running user-mode network. Members join it by handing over a
@@ -107,6 +111,15 @@ type Network struct {
 	members       memberSet
 	// maxMemberFrame is the longest write a member takes, 0 for no limit.
 	maxMemberFrame int
+
+	// A proxy member dials, resolves and reports with these; see proxy.go.
+	// The forwarders and the DNS server share the reject log with it.
+	dial      func(ctx context.Context, network, address string) (net.Conn, error)
+	rejects   *rejectLog
+	zones     []gvntypes.Zone
+	gatewayIP netip.Addr
+	subnet    netip.Prefix
+	hostAddrs *hostAddrSet
 }
 
 func New(cfg Config) (*Network, error) {
@@ -135,7 +148,9 @@ func New(cfg Config) (*Network, error) {
 	}
 	divs := newDiverts(cfg.Diverts)
 	egress := newEgressState(cfg.Egress, cfg.clock, upstreamResolver(cfg), cfg.EgressRefresh)
-	fwd, err := addServices(cfg, s, ipPool, divs, egress)
+	rejects := newRejectLog()
+	hostAddrs := newHostAddrSet(cfg.interfaceAddrs)
+	fwd, err := addServices(cfg, s, ipPool, divs, egress, hostAddrs, rejects)
 	if err != nil {
 		return nil, fmt.Errorf("cannot add network services: %w", err)
 	}
@@ -150,7 +165,34 @@ func New(cfg Config) (*Network, error) {
 		egressRefresh:  cfg.EgressRefresh,
 		diverts:        divs,
 		maxMemberFrame: maxMemberFrame(cfg.MTU),
+		dial:           proxyDialer(cfg),
+		rejects:        rejects,
+		zones:          cfg.DNSZones,
+		gatewayIP:      parseGatewayIP(cfg.GatewayIP),
+		subnet:         parseSubnet(subnet),
+		hostAddrs:      hostAddrs,
 	}, nil
+}
+
+// proxyDialer is how a proxy member dials: the test's dial when one is set,
+// else a net.Dialer, which honors the request's context.
+func proxyDialer(cfg Config) func(ctx context.Context, network, address string) (net.Conn, error) {
+	if cfg.dial != nil {
+		return func(_ context.Context, network, address string) (net.Conn, error) {
+			return cfg.dial(network, address)
+		}
+	}
+	var d net.Dialer
+	return d.DialContext
+}
+
+// parseGatewayIP parses the gateway's address, which New has already accepted.
+func parseGatewayIP(ip string) netip.Addr {
+	addr, err := netip.ParseAddr(ip)
+	if err != nil {
+		return netip.Addr{}
+	}
+	return addr.Unmap()
 }
 
 // Leases returns the DHCP leases the gateway has handed out, keyed by address
@@ -345,15 +387,14 @@ func createStack(cfg Config, endpoint stack.LinkEndpoint) (*stack.Stack, error) 
 	return s, nil
 }
 
-func addServices(cfg Config, s *stack.Stack, ipPool *tap.IPPool, divs *diverts, egress *egressState) (*forwards, error) {
+func addServices(cfg Config, s *stack.Stack, ipPool *tap.IPPool, divs *diverts, egress *egressState, hostAddrs *hostAddrSet, rejects *rejectLog) (*forwards, error) {
 	dial := cfg.dial
 	if dial == nil {
 		dial = net.Dial
 	}
-	rejects := newRejectLog()
 	gateway := tcpip.AddrFrom4Slice(net.ParseIP(cfg.GatewayIP).To4())
-	s.SetTransportProtocolHandler(tcp.ProtocolNumber, tcpForwarder(s, egress, divs, gateway, dial, rejects).HandlePacket)
-	s.SetTransportProtocolHandler(udp.ProtocolNumber, udpForwarder(s, egress, divs, gateway, dial, rejects).HandlePacket)
+	s.SetTransportProtocolHandler(tcp.ProtocolNumber, tcpForwarder(s, egress, divs, gateway, hostAddrs, dial, rejects).HandlePacket)
+	s.SetTransportProtocolHandler(udp.ProtocolNumber, udpForwarder(s, egress, divs, gateway, hostAddrs, dial, rejects).HandlePacket)
 
 	if err := dnsServer(cfg, s, divs, egress, rejects); err != nil {
 		return nil, err
@@ -426,4 +467,15 @@ func forwardHostVM(cfg Config, s *stack.Stack) (*forwards, error) {
 		}
 	}
 	return set, nil
+}
+
+// parseSubnet converts the gateway's subnet to a prefix. A subnet that does
+// not convert gives the zero prefix, which holds no address.
+func parseSubnet(n *net.IPNet) netip.Prefix {
+	addr, ok := netip.AddrFromSlice(n.IP)
+	if !ok {
+		return netip.Prefix{}
+	}
+	ones, _ := n.Mask.Size()
+	return netip.PrefixFrom(addr.Unmap(), ones).Masked()
 }

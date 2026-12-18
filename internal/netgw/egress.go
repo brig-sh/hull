@@ -361,6 +361,44 @@ func (p *Policy) AllowsConnection(guest, dst netip.Addr) bool {
 	return p.def == EgressAllow
 }
 
+// globMeta is the characters that make a host rule a wildcard for path.Match.
+const globMeta = "*?[\\"
+
+// allowsSpecial reports whether the policy names dst, an address a proxy
+// member refuses by default, as one a guest may reach. Any deny on name or
+// dst refuses it. An allow CIDR narrower than /0 that contains dst allows it.
+// So does an allow host rule without a wildcard that names name, when the
+// address came from the gateway's own zones. A glob such as "*" or "?*"
+// matches names nobody picked, so it never qualifies, and neither does a
+// resolver's answer: whoever controls a name's records controls where it
+// points.
+func (p *Policy) allowsSpecial(name string, dst netip.Addr, fromZone bool) bool {
+	if p == nil {
+		return false
+	}
+	dst, name = dst.Unmap(), normalizeName(name)
+	if p.deny.matchesAddr(dst) || (name != "" && p.deny.matchesHost(name)) {
+		return false
+	}
+	for _, c := range p.allow.cidrs {
+		if c.Bits() > 0 && c.Contains(dst) {
+			return true
+		}
+	}
+	if !fromZone || name == "" {
+		return false
+	}
+	for _, glob := range p.allow.hosts {
+		if strings.ContainsAny(glob, globMeta) {
+			continue
+		}
+		if ok, err := path.Match(glob, name); err == nil && ok {
+			return true
+		}
+	}
+	return false
+}
+
 func (p *Policy) resolved(dst netip.Addr, deny bool) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()

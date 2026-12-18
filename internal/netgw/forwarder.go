@@ -117,9 +117,15 @@ func (l *rejectLog) first(key string, now time.Time) bool {
 // answers brig.internal with this address and diverts its port 443, so
 // nothing else answers on it.
 //
+// A loopback, unspecified or multicast address, and an address of one of the
+// host's own interfaces, is reset unless an allow CIDR narrower than /0
+// contains it (see hostAddrCheck). The gateway dials from the host, so such
+// an address reaches every service the host binds to a wildcard address, or
+// to loopback, which a default-allow policy would otherwise open.
+//
 // An admitted connection is recorded with the egress state, so a swap of the
 // policy closes it if the policy swapped in does not allow it.
-func tcpForwarder(s *stack.Stack, egress *egressState, divs *diverts, gateway tcpip.Address, dial dialFunc, rejects *rejectLog) *tcp.Forwarder {
+func tcpForwarder(s *stack.Stack, egress *egressState, divs *diverts, gateway tcpip.Address, hosts *hostAddrSet, dial dialFunc, rejects *rejectLog) *tcp.Forwarder {
 	linkLocal := linkLocal()
 	return tcp.NewForwarder(s, 0, 10, func(r *tcp.ForwarderRequest) {
 		dst, port := r.ID().LocalAddress, r.ID().LocalPort
@@ -140,7 +146,8 @@ func tcpForwarder(s *stack.Stack, egress *egressState, divs *diverts, gateway tc
 			r.Complete(true)
 			return
 		}
-		if !egress.inForce().AllowsConnection(toNetip(guest), toNetip(dst)) {
+		also := hostAddrCheck(hosts, toNetip(dst))
+		if policy := egress.inForce(); !policy.AllowsConnection(toNetip(guest), toNetip(dst)) || (also != nil && !also(policy)) {
 			rejects.report("tcp", toNetip(guest), toNetip(dst), port)
 			r.Complete(true)
 			return
@@ -169,10 +176,10 @@ func tcpForwarder(s *stack.Stack, egress *egressState, divs *diverts, gateway tc
 		inbound := gonet.NewTCPConn(&wq, ep)
 		// The policy may have been swapped since the check above. Admitting
 		// checks again under the swap's lock.
-		release, ok := egress.admit(toNetip(guest), toNetip(dst), func() {
+		release, ok := egress.admitIf(toNetip(guest), toNetip(dst), func() {
 			_ = inbound.Close()
 			_ = outbound.Close()
-		})
+		}, also)
 		if !ok {
 			rejects.report("tcp", toNetip(guest), toNetip(dst), port)
 			_ = inbound.Close()
@@ -197,8 +204,12 @@ func tcpForwarder(s *stack.Stack, egress *egressState, divs *diverts, gateway tc
 //
 // UDP to the gateway's own address is dropped, for the reason tcpForwarder
 // resets TCP to it. Its DNS port is an endpoint on the stack, which this
-// never sees.
-func udpForwarder(s *stack.Stack, egress *egressState, divs *diverts, gateway tcpip.Address, dial dialFunc, rejects *rejectLog) *udp.Forwarder {
+// never sees. So is UDP to a loopback, unspecified or multicast address, or
+// to an address of the host's own interfaces, that no allow CIDR narrower
+// than /0 contains. A refused flow has no endpoint, so each of its datagrams
+// is a new request: the check takes a listing of the host's interfaces up to
+// hostAddrMaxAge old rather than listing them per datagram.
+func udpForwarder(s *stack.Stack, egress *egressState, divs *diverts, gateway tcpip.Address, hosts *hostAddrSet, dial dialFunc, rejects *rejectLog) *udp.Forwarder {
 	linkLocal := linkLocal()
 	return udp.NewForwarder(s, func(r *udp.ForwarderRequest) {
 		dst, port := r.ID().LocalAddress, r.ID().LocalPort
@@ -210,7 +221,8 @@ func udpForwarder(s *stack.Stack, egress *egressState, divs *diverts, gateway tc
 		if divs.match(toNetip(dst), port) != nil || dst == gateway {
 			return
 		}
-		if !egress.inForce().AllowsConnection(toNetip(guest), toNetip(dst)) {
+		also := hostAddrCheck(hosts, toNetip(dst))
+		if policy := egress.inForce(); !policy.AllowsConnection(toNetip(guest), toNetip(dst)) || (also != nil && !also(policy)) {
 			rejects.report("udp", toNetip(guest), toNetip(dst), port)
 			return
 		}
@@ -229,7 +241,7 @@ func udpForwarder(s *stack.Stack, egress *egressState, divs *diverts, gateway tc
 		p, _ := forwarder.NewUDPProxy(&autoStoppingListener{underlying: gonet.NewUDPConn(&wq, ep)}, func() (net.Conn, error) {
 			return dial("udp", net.JoinHostPort(dst.String(), strconv.Itoa(int(port))))
 		})
-		release, ok := egress.admit(toNetip(guest), toNetip(dst), func() { _ = p.Close() })
+		release, ok := egress.admitIf(toNetip(guest), toNetip(dst), func() { _ = p.Close() }, also)
 		if !ok {
 			rejects.report("udp", toNetip(guest), toNetip(dst), port)
 			_ = p.Close()
@@ -244,6 +256,20 @@ func udpForwarder(s *stack.Stack, egress *egressState, divs *diverts, gateway tc
 			ep.Close()
 		}()
 	})
+}
+
+// hostAddrCheck returns the further check a forwarded flow to dst must pass
+// when dst is a loopback, unspecified or multicast address, which the host
+// dials as its own, or an address of one of the host's own interfaces, by a
+// listing up to hostAddrMaxAge old. It returns nil for any other address.
+// The check admits dst only when an allow CIDR narrower than /0 names it,
+// and a swap or revert judges the flow by it again. Host names never qualify
+// here: a guest's connection carries an address, not the name it asked for.
+func hostAddrCheck(hosts *hostAddrSet, dst netip.Addr) func(*Policy) bool {
+	if d := dst.Unmap(); !d.IsLoopback() && !d.IsUnspecified() && !d.IsMulticast() && !hosts.recent(dst) {
+		return nil
+	}
+	return func(p *Policy) bool { return p.allowsSpecial("", dst, false) }
 }
 
 // autoStoppingListener bounds an idle UDP flow: every read and write pushes

@@ -44,7 +44,7 @@ type dialed struct {
 func filteredNetwork(t *testing.T, policy *Policy) (*Network, chan dialed) {
 	t.Helper()
 	dials := make(chan dialed, 16)
-	n, err := New(Config{
+	n, err := newTestNetwork(t, Config{
 		MTU:               1500,
 		Subnet:            testSubnet,
 		GatewayIP:         testGatewayIP,

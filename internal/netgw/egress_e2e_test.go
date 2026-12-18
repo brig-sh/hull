@@ -41,7 +41,8 @@ type echoServer struct {
 // hostIPv4 is a non-loopback address of this machine. The netstack drops a
 // packet addressed to 127.0.0.0/8 arriving on a NIC that is not the loopback,
 // the same martian check a kernel makes, so the far end of these tests cannot
-// live on localhost.
+// live on localhost. A link-local address is skipped too: the gateway never
+// dials 169.254.0.0/16, and a host can carry one on lo.
 func hostIPv4(t *testing.T) string {
 	t.Helper()
 	addrs, err := net.InterfaceAddrs()
@@ -50,7 +51,7 @@ func hostIPv4(t *testing.T) string {
 	}
 	for _, a := range addrs {
 		ipnet, ok := a.(*net.IPNet)
-		if !ok || ipnet.IP.IsLoopback() || ipnet.IP.To4() == nil {
+		if !ok || ipnet.IP.IsLoopback() || ipnet.IP.IsLinkLocalUnicast() || ipnet.IP.To4() == nil {
 			continue
 		}
 		return ipnet.IP.String()
@@ -58,6 +59,10 @@ func hostIPv4(t *testing.T) string {
 	t.Skip("this host has no non-loopback IPv4 address to put the far end of the test on")
 	return ""
 }
+
+// noHostAddrs lists no address as the host's own, for a test whose server on
+// the host stands in for one elsewhere.
+func noHostAddrs() ([]net.Addr, error) { return nil, nil }
 
 func newEchoServer(t *testing.T, host string) *echoServer {
 	t.Helper()
@@ -205,7 +210,7 @@ func TestEgressCIDRCarriesRealBytes(t *testing.T) {
 	host := hostIPv4(t)
 	server := newEchoServer(t, host)
 	policy := mustPolicy(t, "deny", []string{"cidr=" + host + "/32"}, nil)
-	n, err := New(Config{
+	n, err := newTestNetwork(t, Config{
 		MTU:               1500,
 		Subnet:            testSubnet,
 		GatewayIP:         testGatewayIP,
@@ -243,7 +248,7 @@ func TestEgressHostGlobCarriesRealBytesAfterResolving(t *testing.T) {
 	host := hostIPv4(t)
 	server := newEchoServer(t, host)
 	policy := mustPolicy(t, "deny", []string{"host=api.example.com"}, nil)
-	n, err := New(Config{
+	n, err := newTestNetwork(t, Config{
 		MTU:               1500,
 		Subnet:            testSubnet,
 		GatewayIP:         testGatewayIP,
@@ -251,6 +256,8 @@ func TestEgressHostGlobCarriesRealBytesAfterResolving(t *testing.T) {
 		DNSZones:          []gvntypes.Zone{},
 		Egress:            policy,
 		resolve:           newFakeResolver(map[string][]net.IPAddr{"api.example.com": v4addrs(host)}),
+		// The host's address stands in for a server elsewhere.
+		interfaceAddrs: noHostAddrs,
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -297,13 +304,15 @@ func TestEgressRefreshedHostCarriesRealBytes(t *testing.T) {
 	// The name answers with an address nothing is listening on, then rotates
 	// to the one that is.
 	res := newRotatingResolver("203.0.113.9")
-	n, err := New(Config{
+	n, err := newTestNetwork(t, Config{
 		MTU:               1500,
 		Subnet:            testSubnet,
 		GatewayIP:         testGatewayIP,
 		GatewayMacAddress: testGatewayMA,
 		Egress:            policy,
 		resolve:           res,
+		// The host's address stands in for a server elsewhere.
+		interfaceAddrs: noHostAddrs,
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)

@@ -36,6 +36,7 @@ import (
 	"time"
 
 	"github.com/brig-sh/hull/internal/netgw"
+	"github.com/brig-sh/hull/pkg/store"
 
 	gvntypes "github.com/containers/gvisor-tap-vsock/pkg/types"
 	"github.com/urfave/cli/v3"
@@ -54,7 +55,9 @@ import (
 // Members connect to a UNIX stream control socket and pass one end of a
 // socketpair(AF_UNIX, SOCK_DGRAM) via SCM_RIGHTS; each datagram is one
 // Ethernet frame (the vfkit transport). The member's port lives until the
-// control connection closes, which ties it to the VMM process lifetime.
+// control connection closes, which ties it to the VMM process lifetime. A
+// process instance's OCI hook on Linux passes a tap device the same way; it
+// carries the same frames and lives as long as the device does.
 //
 // With --project it is also the project supervisor: the same process already
 // has the right lifetime for restart policies, so it polls the project's
@@ -521,15 +524,38 @@ func membersHandler(src memberLister) http.Handler {
 	})
 }
 
-// handleGatewayMember receives the member's datagram socket via SCM_RIGHTS
-// and serves it as a vfkit-protocol endpoint (one Ethernet frame per
-// datagram) until the member disappears.
+// handleGatewayMember receives the member's descriptor via SCM_RIGHTS and
+// serves it until the member disappears. A socket, the datagram socket
+// vz-runner sends, is a vfkit-protocol endpoint (one Ethernet frame per
+// datagram) that lives as long as the control connection. Anything else is a
+// tap device, which hull's OCI hook sends for a process instance on Linux;
+// serveTapMember says how long that one lives.
+//
+// A first byte of proxyJoinByte with no descriptor is a proxy member's join,
+// which serveProxyJoin serves.
 func handleGatewayMember(ctx context.Context, vn *netgw.Network, conn *net.UnixConn) {
+	first, dataFD, err := recvJoin(conn)
+	if err == nil && dataFD < 0 {
+		if first == proxyJoinByte {
+			serveProxyJoin(ctx, vn, conn)
+			return
+		}
+		err = fmt.Errorf("the connection to the control socket sent %q with no descriptor, and that is not a proxy join", first)
+	}
 	defer func() { _ = conn.Close() }()
-
-	dataFD, err := recvFD(conn)
 	if err != nil {
 		log.WithError(err).Warn("gateway: failed to receive member fd")
+		return
+	}
+	var st unix.Stat_t
+	if err := unix.Fstat(dataFD, &st); err != nil {
+		_ = unix.Close(dataFD)
+		log.WithError(err).Warn("gateway: cannot stat member fd")
+		return
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFSOCK {
+		_ = conn.Close()
+		serveTapMember(ctx, vn, dataFD)
 		return
 	}
 	f := os.NewFile(uintptr(dataFD), "vm-port")
@@ -570,27 +596,93 @@ func handleGatewayMember(ctx context.Context, vn *netgw.Network, conn *net.UnixC
 	log.Debug("gateway: member left")
 }
 
-// recvFD reads one file descriptor passed via SCM_RIGHTS.
-func recvFD(conn *net.UnixConn) (int, error) {
+// serveTapMember serves a tap device's descriptor until a read on it fails or
+// the gateway stops. Nothing watches the control connection: the hook that
+// sent the tap exits as soon as it has, and the device's lifetime is the
+// member's. The kernel fails a read on a tap whose device was deleted or whose
+// network namespace died, and that is when the gateway forgets the member.
+func serveTapMember(ctx context.Context, vn *netgw.Network, fd int) {
+	// A non-blocking descriptor makes the File pollable, so closing it ends
+	// a pending read when the gateway stops.
+	if err := unix.SetNonblock(fd, true); err != nil {
+		_ = unix.Close(fd)
+		log.WithError(err).Warn("gateway: cannot make the tap member's fd non-blocking")
+		return
+	}
+	f := os.NewFile(uintptr(fd), "tap")
+	log.Debug("gateway: tap member joined")
+	if err := vn.AcceptTap(ctx, f); err != nil && ctx.Err() == nil {
+		log.WithError(err).Debug("gateway: tap member ended")
+	}
+	log.Debug("gateway: tap member left")
+}
+
+// recvJoin reads the first byte of a control connection and the file
+// descriptor passed with it via SCM_RIGHTS. The descriptor is -1 when the
+// byte came with no control message.
+func recvJoin(conn *net.UnixConn) (byte, int, error) {
 	buf := make([]byte, 1)
 	oob := make([]byte, unix.CmsgSpace(4))
-	_, oobn, flags, _, err := conn.ReadMsgUnix(buf, oob)
+	n, oobn, flags, _, err := conn.ReadMsgUnix(buf, oob)
 	if err != nil {
-		return -1, err
+		return 0, -1, err
 	}
 	if flags&unix.MSG_CTRUNC != 0 {
-		return -1, fmt.Errorf("control message truncated")
+		return 0, -1, fmt.Errorf("control message truncated")
+	}
+	if oobn == 0 {
+		if n == 0 {
+			return 0, -1, io.EOF
+		}
+		return buf[0], -1, nil
 	}
 	msgs, err := unix.ParseSocketControlMessage(oob[:oobn])
 	if err != nil || len(msgs) == 0 {
-		return -1, fmt.Errorf("no control message: %v", err)
+		return 0, -1, fmt.Errorf("no control message: %v", err)
 	}
 	fds, err := unix.ParseUnixRights(&msgs[0])
 	if err != nil || len(fds) == 0 {
-		return -1, fmt.Errorf("no fd in control message: %v", err)
+		return 0, -1, fmt.Errorf("no fd in control message: %v", err)
 	}
 	syscall.CloseOnExec(fds[0])
-	return fds[0], nil
+	return buf[0], fds[0], nil
+}
+
+// verifyControlSocket refuses a control socket that the user cannot tell is
+// the user's own gateway, before a proxy member joins it. The join's reply
+// names the loopback port the instance's sandbox then allows, so whoever
+// serves the socket picks a port on the host the instance may reach.
+//
+// The socket must be a socket owned by the user or root, in a directory
+// owned by the user or root that nobody else may enter (store.VerifyOwnerOnly).
+// Nobody else can then put another socket at the path between this check and
+// the dial.
+func verifyControlSocket(path string) error {
+	refuse := func(format string, args ...any) error {
+		return fmt.Errorf("refusing to join the gateway socket %s: %s", path, fmt.Sprintf(format, args...))
+	}
+	uid := uint32(os.Geteuid())
+	dir := filepath.Dir(path)
+	var st unix.Stat_t
+	if err := unix.Stat(dir, &st); err != nil {
+		return refuse("its directory: %v", err)
+	}
+	if st.Uid != uid && st.Uid != 0 {
+		return refuse("its directory %s belongs to uid %d, not to you or root", dir, st.Uid)
+	}
+	if err := store.VerifyOwnerOnly(dir); err != nil {
+		return refuse("its directory is not owner-only: %v", err)
+	}
+	if err := unix.Lstat(path, &st); err != nil {
+		return refuse("%v", err)
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFSOCK {
+		return refuse("it is not a socket")
+	}
+	if st.Uid != uid && st.Uid != 0 {
+		return refuse("it belongs to uid %d, not to you or root", st.Uid)
+	}
+	return nil
 }
 
 // claimUnixSocket listens on path, refusing to steal it from a live process.

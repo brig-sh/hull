@@ -353,7 +353,7 @@ func TestEgressConnectionOpenedWhileRelaxedIsClosedAtTheRevert(t *testing.T) {
 	host := hostIPv4(t)
 	server := newEchoServer(t, host)
 	c := newFakeClock()
-	n, err := New(Config{
+	n, err := newTestNetwork(t, Config{
 		MTU:               1500,
 		Subnet:            testSubnet,
 		GatewayIP:         testGatewayIP,
@@ -392,7 +392,7 @@ func TestEgressConnectionOpenedWhileRelaxedIsClosedAtTheRevert(t *testing.T) {
 // allows it, and refused again once it is reverted.
 func TestEgressSwapAppliesToDNS(t *testing.T) {
 	c := newFakeClock()
-	n, err := New(Config{
+	n, err := newTestNetwork(t, Config{
 		MTU:               1500,
 		Subnet:            testSubnet,
 		GatewayIP:         testGatewayIP,

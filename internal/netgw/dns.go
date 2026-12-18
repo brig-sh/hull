@@ -164,14 +164,57 @@ func (h *dnsHandler) answerTTL(policy *Policy) uint32 {
 // addLocalAnswers serves the records the gateway was given. It reports
 // whether the name belongs to the gateway, which is what stops a service name
 // from being asked of the host's resolver.
+func (h *dnsHandler) addLocalAnswers(m *dns.Msg, q dns.Question) bool {
+	ans := lookupZones(h.zones, q.Name)
+	switch ans.kind {
+	case zoneNone:
+		return false
+	case zoneNXDomain:
+		m.Rcode = dns.RcodeNameError
+		return true
+	}
+	// The gateway holds one address per name, so a query for anything else
+	// about that name is answered, emptily, by the gateway rather than asked
+	// of the host.
+	if q.Qtype == dns.TypeA {
+		m.Answer = append(m.Answer, &dns.A{Hdr: rrHeader(q.Name, dns.TypeA, 0), A: ans.ip})
+		if addr, ok := netip.AddrFromSlice(ans.ip); ans.kind == zoneRecord && ok {
+			h.diverts.learn(q.Name, []netip.Addr{addr})
+		}
+	}
+	return true
+}
+
+// zoneKind is what the zones say about a name.
+type zoneKind int
+
+const (
+	// zoneNone means no zone holds the name.
+	zoneNone zoneKind = iota
+	// zoneRecord means a record of a zone matched the name.
+	zoneRecord
+	// zoneDefault means the name falls under a zone's default address.
+	zoneDefault
+	// zoneNXDomain means the name is in a zone that has no record for it.
+	zoneNXDomain
+)
+
+// zoneAnswer is a name's answer from the zones, with the address of a
+// zoneRecord or a zoneDefault.
+type zoneAnswer struct {
+	kind zoneKind
+	ip   net.IP
+}
+
+// lookupZones finds qname in zones. The DNS server and the proxy share it.
 //
 // A zone named "." holds names with no domain of their own, which is how
 // compose registers its services. Such a zone is not authoritative for the
 // whole namespace: a name it has no record for falls through to the host's
 // resolver, or nothing outside the project would resolve at all.
-func (h *dnsHandler) addLocalAnswers(m *dns.Msg, q dns.Question) bool {
-	name := normalizeName(q.Name)
-	for _, zone := range h.zones {
+func lookupZones(zones []gvntypes.Zone, qname string) zoneAnswer {
+	name := normalizeName(qname)
+	for _, zone := range zones {
 		zoneName := normalizeName(zone.Name)
 		withoutZone := name
 		switch {
@@ -185,34 +228,34 @@ func (h *dnsHandler) addLocalAnswers(m *dns.Msg, q dns.Question) bool {
 		for _, record := range zone.Records {
 			matched := (record.Name != "" && normalizeName(record.Name) == withoutZone) ||
 				(record.Regexp != nil && record.Regexp.MatchString(withoutZone))
-			if !matched {
-				continue
+			if matched {
+				return zoneAnswer{kind: zoneRecord, ip: record.IP}
 			}
-			// The gateway holds one address per name, so a query for
-			// anything else about that name is answered, emptily, by the
-			// gateway rather than asked of the host.
-			if q.Qtype == dns.TypeA {
-				m.Answer = append(m.Answer, &dns.A{Hdr: rrHeader(q.Name, dns.TypeA, 0), A: record.IP})
-				if addr, ok := netip.AddrFromSlice(record.IP); ok {
-					h.diverts.learn(q.Name, []netip.Addr{addr})
-				}
-			}
-			return true
 		}
 
 		if zoneName == "" {
 			continue
 		}
 		if len(zone.DefaultIP) > 0 {
-			if q.Qtype == dns.TypeA {
-				m.Answer = append(m.Answer, &dns.A{Hdr: rrHeader(q.Name, dns.TypeA, 0), A: zone.DefaultIP})
-			}
-			return true
+			return zoneAnswer{kind: zoneDefault, ip: zone.DefaultIP}
 		}
-		m.Rcode = dns.RcodeNameError
-		return true
+		return zoneAnswer{kind: zoneNXDomain}
 	}
-	return false
+	return zoneAnswer{kind: zoneNone}
+}
+
+// zoneLookup returns the addresses the gateway's zones hold for name, and
+// whether a zone holds the name at all. A name in a zone with no record for
+// it returns no addresses and true.
+func (n *Network) zoneLookup(name string) ([]netip.Addr, bool) {
+	ans := lookupZones(n.zones, name)
+	if ans.kind == zoneNone {
+		return nil, false
+	}
+	if addr, ok := netip.AddrFromSlice(ans.ip); ok {
+		return []netip.Addr{addr.Unmap()}, true
+	}
+	return nil, true
 }
 
 // addUpstreamAnswers asks the host's resolver. pin says whether the addresses

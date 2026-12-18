@@ -77,6 +77,9 @@ func (realClock) AfterFunc(d time.Duration, f func()) func() bool {
 type flow struct {
 	guest, dst netip.Addr
 	close      func()
+	// also, when set, is a further check a policy must pass for the flow to
+	// stay open. A proxy tunnel to a special address carries one.
+	also func(*Policy) bool
 }
 
 // egressState is the policy in force on a running gateway, and the base it
@@ -133,14 +136,21 @@ func (e *egressState) inForce() *Policy {
 // either judged by the swap or admitted under the policy it installed. stop
 // closes the flow; release forgets it once it ends on its own.
 func (e *egressState) admit(guest, dst netip.Addr, stop func()) (release func(), ok bool) {
+	return e.admitIf(guest, dst, stop, nil)
+}
+
+// admitIf is admit with a further check also, which the policy in force must
+// pass now and every policy a swap installs must pass for the flow to stay.
+func (e *egressState) admitIf(guest, dst netip.Addr, stop func(), also func(*Policy) bool) (release func(), ok bool) {
 	e.inForce()
 	guest, dst = guest.Unmap(), dst.Unmap()
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if !e.current.Load().AllowsConnection(guest, dst) {
+	cur := e.current.Load()
+	if !cur.AllowsConnection(guest, dst) || (also != nil && !also(cur)) {
 		return nil, false
 	}
-	f := &flow{guest: guest, dst: dst, close: stop}
+	f := &flow{guest: guest, dst: dst, close: stop, also: also}
 	e.flows[f] = struct{}{}
 	return func() {
 		e.mu.Lock()
@@ -272,7 +282,7 @@ func (e *egressState) installLocked(p *Policy) []*flow {
 	e.current.Store(p)
 	var doomed []*flow
 	for f := range e.flows {
-		if !p.AllowsConnection(f.guest, f.dst) {
+		if !p.AllowsConnection(f.guest, f.dst) || (f.also != nil && !f.also(p)) {
 			delete(e.flows, f)
 			doomed = append(doomed, f)
 		}

@@ -198,7 +198,7 @@ func divertNetwork(t *testing.T, policy *Policy, res resolver, divs ...string) (
 		t.Fatalf("ParseDiverts: %v", err)
 	}
 	dials := make(chan dialed, 16)
-	n, err := New(Config{
+	n, err := newTestNetwork(t, Config{
 		MTU:               1500,
 		Subnet:            testSubnet,
 		GatewayIP:         testGatewayIP,
@@ -718,7 +718,7 @@ func TestTheGatewayAddressAnswersOnlyWhatItServes(t *testing.T) {
 				t.Fatal(err)
 			}
 			dials := make(chan dialed, 16)
-			n, err := New(Config{
+			n, err := newTestNetwork(t, Config{
 				MTU:               1500,
 				Subnet:            testSubnet,
 				GatewayIP:         testGatewayIP,

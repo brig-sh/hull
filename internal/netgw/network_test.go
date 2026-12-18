@@ -166,9 +166,25 @@ func (m *member) await(t *testing.T, what string, pred func([]byte) bool) []byte
 	}
 }
 
+// newTestNetwork is New for a test. It tears the netstack down when the test
+// ends. Under -race an idle netstack keeps its dispatchers spinning, so a
+// stack left running slows every later test in the package.
+func newTestNetwork(t *testing.T, cfg Config) (*Network, error) {
+	t.Helper()
+	n, err := New(cfg)
+	if err != nil {
+		return nil, err
+	}
+	t.Cleanup(func() {
+		n.stack.Close()
+		n.stack.Wait()
+	})
+	return n, nil
+}
+
 func testNetwork(t *testing.T) *Network {
 	t.Helper()
-	n, err := New(Config{
+	n, err := newTestNetwork(t, Config{
 		MTU:               1500,
 		Subnet:            testSubnet,
 		GatewayIP:         testGatewayIP,

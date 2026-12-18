@@ -120,3 +120,36 @@ func TestMembersListInJoinOrder(t *testing.T) {
 		}
 	}
 }
+
+// A proxy member carries its instance's name and its address, and marshals
+// them. The other transports leave both out.
+func TestMembersNameAddr(t *testing.T) {
+	var s memberSet
+	s.add("qemu")
+	s.addMember(Member{Transport: proxyTransport, Name: "web", Addr: "127.0.0.1:41234"})
+
+	members := s.list()
+	if len(members) != 2 {
+		t.Fatalf("members = %+v, want 2", members)
+	}
+	if m := members[1]; m.Name != "web" || m.Addr != "127.0.0.1:41234" || m.JoinedAt.IsZero() {
+		t.Fatalf("proxy member = %+v, want Name, Addr and JoinedAt set", m)
+	}
+
+	var got []map[string]any
+	b, err := json.Marshal(members)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatalf("unmarshal %s: %v", b, err)
+	}
+	for _, key := range []string{"name", "addr"} {
+		if _, ok := got[0][key]; ok {
+			t.Errorf("the qemu member marshals %s: %s", key, b)
+		}
+	}
+	if got[1]["name"] != "web" || got[1]["addr"] != "127.0.0.1:41234" {
+		t.Errorf("the proxy member marshals as %v, want name web and addr 127.0.0.1:41234", got[1])
+	}
+}
