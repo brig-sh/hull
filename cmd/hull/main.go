@@ -98,6 +98,7 @@ func newApp() *cli.Command {
 		},
 		Commands: []*cli.Command{
 			pullCommand(),
+			loadCommand(),
 			runCommand(),
 			execCommand(),
 			psCommand(),

@@ -71,7 +71,7 @@ func TestNoCommaFlagNames(t *testing.T) {
 		}
 	}
 	for _, c := range []*cli.Command{
-		pullCommand(), runCommand(), execCommand(), psCommand(), stopCommand(),
+		pullCommand(), loadCommand(), runCommand(), execCommand(), psCommand(), stopCommand(),
 		checkpointCommand(), restoreCommand(), rmCommand(), logsCommand(),
 		inspectCommand(), imagesCommand(), assetsCommand(), storeCommand(),
 		composeCommand(), networkGatewayCommand(), telemetryCommand(),
