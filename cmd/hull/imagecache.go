@@ -66,7 +66,7 @@ func cachedDigest(s *store.Store, ref, platform string) (string, bool) {
 			// no layout stamp either, and reading the stamp first reported
 			// every half-written image as one an older hull had unpacked.
 			// Both are misses; only the diagnosis was wrong.
-			imageDir := filepath.Join(s.RootDir(), "images", img.Digest)
+			imageDir := s.ImageDir(img.Digest)
 			if fi, err := os.Stat(filepath.Join(imageDir, "rootfs")); err != nil || !fi.IsDir() {
 				log.Warnf("cached image %s is incomplete (no rootfs); re-pulling", img.Digest)
 			} else {

@@ -36,8 +36,7 @@ func (c *Client) linkBundleRootfs(bundleDir, imageDigest string) error {
 
 	// Use absolute symlink to the image rootfs directory
 	// Use digest as-is since it's stored exactly as returned (with "sha256:" prefix if present)
-	storeRoot := c.store.RootDir()
-	absTarget := filepath.Join(storeRoot, "images", imageDigest, "rootfs")
+	absTarget := c.store.ImageRootfsDir(imageDigest)
 
 	if err := os.Symlink(absTarget, rootfsLink); err != nil {
 		return fmt.Errorf("failed to create rootfs symlink: %w", err)

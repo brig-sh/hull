@@ -12,8 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//go:build !windows
-
 package store
 
 import (
@@ -24,7 +22,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -133,7 +130,7 @@ func TestStagingDirsAndRemoval(t *testing.T) {
 	s := newTestStore(t)
 	seedImage(t, s, testDigest, &ImageMetadata{Ref: "ghcr.io/x/y:v1"})
 	for _, suffix := range []string{".tmp-4242", ".old-4242"} {
-		if err := os.MkdirAll(filepath.Join(s.RootDir(), "images", testDigest+suffix), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Join(s.RootDir(), "images", imageDirName(testDigest)+suffix), 0o755); err != nil {
 			t.Fatalf("MkdirAll: %v", err)
 		}
 	}
@@ -166,7 +163,7 @@ func TestImageDirNamesSeesAnUnreadableRecord(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "image.json"), []byte("{not json"), 0o600); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
-	if err := os.MkdirAll(filepath.Join(s.RootDir(), "images", testDigest+".tmp-1"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(s.RootDir(), "images", imageDirName(testDigest)+".tmp-1"), 0o755); err != nil {
 		t.Fatalf("MkdirAll: %v", err)
 	}
 
@@ -350,7 +347,7 @@ func TestCommitImageSwapsAndRollsBack(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(imageDir, "previous"), []byte("x"), 0o600); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
-	staging := filepath.Join(s.RootDir(), "images", testDigest+".tmp-"+strconv.Itoa(os.Getpid()))
+	staging := filepath.Join(s.RootDir(), "images", imageDirName(testDigest)+".tmp-"+strconv.Itoa(os.Getpid()))
 	held, err := CreateStaging(staging)
 	if err != nil {
 		t.Fatalf("CreateStaging: %v", err)
@@ -360,7 +357,7 @@ func TestCommitImageSwapsAndRollsBack(t *testing.T) {
 	}
 	// A legacy leftover from this pid must not collide with the new
 	// displacement name. The ordinary staging sweep will collect it.
-	leftover := filepath.Join(s.RootDir(), "images", testDigest+".old-"+strconv.Itoa(os.Getpid()))
+	leftover := filepath.Join(s.RootDir(), "images", imageDirName(testDigest)+".old-"+strconv.Itoa(os.Getpid()))
 	if err := os.MkdirAll(filepath.Join(leftover, "rootfs"), 0o755); err != nil {
 		t.Fatalf("MkdirAll: %v", err)
 	}
@@ -411,12 +408,12 @@ func TestImageOperationsLeaveLockedLegacyLeftoverAlone(t *testing.T) {
 		t.Run(operation, func(t *testing.T) {
 			s := newTestStore(t)
 			saveTestImage(t, s, "example.com/img:tag")
-			name := testDigest + ".old-" + strconv.Itoa(os.Getpid())
+			name := imageDirName(testDigest) + ".old-" + strconv.Itoa(os.Getpid())
 			leftover := plantStaging(t, s, name)
 			holdStaging(t, leftover)
 			var err error
 			if operation == "commit" {
-				staging := plantStaging(t, s, testDigest+".tmp-1")
+				staging := plantStaging(t, s, imageDirName(testDigest)+".tmp-1")
 				err = s.CommitImage(testDigest, staging, holdStaging(t, staging))
 			} else {
 				err = s.DeleteImage(testDigest)
@@ -450,19 +447,13 @@ func TestDisplacedImageRemovalHoldsOnlyDirectoryLock(t *testing.T) {
 		t.Fatal("image removal still holds the store mutex")
 	}
 	s.mu.Unlock()
-	f, err := os.OpenFile(filepath.Join(s.RootDir(), ".lock"), os.O_RDWR, 0600)
-	if err != nil {
-		t.Fatal(err)
+	if err := tryStoreLock(s); err != nil {
+		t.Fatalf("image removal still holds the store lock: %v", err)
 	}
-	defer func() { _ = f.Close() }()
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		t.Fatalf("image removal still holds the store flock: %v", err)
-	}
-	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 	if removed, err := s.RemoveStagingDir(name); removed || !errors.Is(err, ErrStagingInUse) {
 		t.Fatalf("RemoveStagingDir = %v, %v; want false, ErrStagingInUse", removed, err)
 	}
-	staging := plantStaging(t, s, testDigest+".tmp-1")
+	staging := plantStaging(t, s, imageDirName(testDigest)+".tmp-1")
 	if err := s.CommitImage(testDigest, staging, holdStaging(t, staging)); err != nil {
 		t.Fatalf("commit during image removal: %v", err)
 	}
@@ -499,7 +490,7 @@ func TestCommitPulledImageDisplacesOnlyWhatThePullReplaces(t *testing.T) {
 		}
 		seedImage(t, s, testDigest, &ImageMetadata{Ref: "example.com/img:tag"})
 		plantSentinel(t, s)
-		staging := plantStaging(t, s, testDigest+".tmp-1")
+		staging := plantStaging(t, s, imageDirName(testDigest)+".tmp-1")
 		published, err := s.CommitPulledImage(testDigest, staging, holdStaging(t, staging), replaces)
 		if err != nil {
 			t.Fatalf("CommitPulledImage: %v", err)
@@ -520,7 +511,7 @@ func TestCommitPulledImageDisplacesOnlyWhatThePullReplaces(t *testing.T) {
 		seedImage(t, s, testDigest, &ImageMetadata{Ref: "example.com/img:tag"})
 		plantSentinel(t, s)
 		replaces := s.PublishedImage(testDigest)
-		staging := plantStaging(t, s, testDigest+".tmp-1")
+		staging := plantStaging(t, s, imageDirName(testDigest)+".tmp-1")
 		published, err := s.CommitPulledImage(testDigest, staging, holdStaging(t, staging), replaces)
 		if err != nil || !published {
 			t.Fatalf("CommitPulledImage = %v, %v; want true, nil", published, err)
@@ -543,7 +534,7 @@ func TestCommitPulledImageDisplacesOnlyWhatThePullReplaces(t *testing.T) {
 
 		// Planted while the first image is still there, so the two cannot
 		// share an inode.
-		other := plantStaging(t, s, testDigest+".tmp-2")
+		other := plantStaging(t, s, imageDirName(testDigest)+".tmp-2")
 		if err := WriteImageMetadata(other, &ImageMetadata{Ref: "example.com/img:tag", Digest: testDigest, PulledAt: time.Now()}); err != nil {
 			t.Fatalf("WriteImageMetadata: %v", err)
 		}
@@ -555,7 +546,7 @@ func TestCommitPulledImageDisplacesOnlyWhatThePullReplaces(t *testing.T) {
 		}
 		plantSentinel(t, s)
 
-		staging := plantStaging(t, s, testDigest+".tmp-1")
+		staging := plantStaging(t, s, imageDirName(testDigest)+".tmp-1")
 		published, err := s.CommitPulledImage(testDigest, staging, holdStaging(t, staging), replaces)
 		if err != nil {
 			t.Fatalf("CommitPulledImage: %v", err)
@@ -574,7 +565,7 @@ func TestCommitPulledImageDisplacesOnlyWhatThePullReplaces(t *testing.T) {
 	t.Run("an incomplete image", func(t *testing.T) {
 		s := newTestStore(t)
 		saveTestImage(t, s, "example.com/img:tag") // image.json, no rootfs
-		staging := plantStaging(t, s, testDigest+".tmp-1")
+		staging := plantStaging(t, s, imageDirName(testDigest)+".tmp-1")
 		published, err := s.CommitPulledImage(testDigest, staging, holdStaging(t, staging), nil)
 		if err != nil || !published {
 			t.Fatalf("CommitPulledImage = %v, %v; want true, nil", published, err)
@@ -594,7 +585,7 @@ func TestConcurrentCommitsInOneProcess(t *testing.T) {
 		wg.Go(func() {
 			<-start
 			for iteration := range 25 {
-				name := fmt.Sprintf("%s.tmp-%d-%d", testDigest, worker, iteration)
+				name := fmt.Sprintf("%s.tmp-%d-%d", imageDirName(testDigest), worker, iteration)
 				staging := plantStaging(t, s, name)
 				if err := s.CommitImage(testDigest, staging, holdStaging(t, staging)); err != nil {
 					t.Errorf("CommitImage: %v", err)

@@ -12,8 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//go:build !windows
-
 package store
 
 import (
@@ -73,6 +71,7 @@ func TestGetInstanceSeparatesAbsenceFromAnUnreadableRecord(t *testing.T) {
 // "was this permission denied" must still be able to see that, and one that
 // asks "was this unreadable" must too.
 func TestGetInstanceKeepsThePermissionError(t *testing.T) {
+	skipWithoutModeBits(t)
 	s := newTestStore(t)
 	if _, err := s.CreateInstance("locked"); err != nil {
 		t.Fatal(err)

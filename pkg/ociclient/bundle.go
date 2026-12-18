@@ -186,7 +186,7 @@ func createOCISpec(imgConfig *v1.ConfigFile, rootfsDir string) *specs.Spec {
 
 // LoadImageConfig loads the OCI image config from a stored image
 func (c *Client) LoadImageConfig(imageDigest string) (*v1.ConfigFile, error) {
-	configPath := filepath.Join(c.store.RootDir(), "images", imageDigest, "oci-config.json")
+	configPath := filepath.Join(c.store.ImageDir(imageDigest), "oci-config.json")
 	data, err := os.ReadFile(configPath)
 	if err != nil {
 		// Return empty config if not found - it's not critical

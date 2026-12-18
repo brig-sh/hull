@@ -22,7 +22,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -289,7 +288,7 @@ func (c *Client) PullPlatform(ctx context.Context, ref, platformStr string) (*Pu
 	// leave a half-populated directory that later runs mistake for a cached
 	// image (metadata used to be written before the layers were unpacked,
 	// so an interrupted pull poisoned the store for every subsequent run).
-	imagesRoot := filepath.Join(c.store.RootDir(), "images")
+	imagesRoot := c.store.ImagesDir()
 	if err := os.MkdirAll(imagesRoot, 0700); err != nil {
 		return nil, fmt.Errorf("failed to create images dir: %w", err)
 	}
@@ -312,7 +311,7 @@ func (c *Client) PullPlatform(ctx context.Context, ref, platformStr string) (*Pu
 	// the commit has published the directory the name is no longer this
 	// pull's: a second pull of the same digest in this process can have
 	// made a fresh one under it, and the delete must not take that.
-	tmpDir := filepath.Join(imagesRoot, fmt.Sprintf("%s.tmp-%d", digestStr, os.Getpid()))
+	tmpDir := c.store.StagingDirFor(digestStr)
 	staging, err := store.CreateStaging(tmpDir)
 	if err != nil {
 		return nil, err

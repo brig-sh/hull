@@ -12,12 +12,35 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+//go:build !windows
+
 package store
 
 import (
 	"fmt"
 	"os"
 )
+
+// ensureRoot creates the store root, and the parents it is missing, mode
+// 0700.
+func ensureRoot(root string) error {
+	return os.MkdirAll(root, 0700)
+}
+
+// ensureStoreDir creates one of the directories directly under the store
+// root, mode 0700.
+func ensureStoreDir(dir string) error {
+	return os.MkdirAll(dir, 0700)
+}
+
+// MkdirOwnerOnly creates path, and the parents it is missing, readable by
+// its owner alone, and fails if what is there is wider than that.
+func MkdirOwnerOnly(path string) error {
+	if err := os.MkdirAll(path, 0700); err != nil {
+		return err
+	}
+	return VerifyOwnerOnly(path)
+}
 
 // VerifyOwnerOnly reports an error unless path is a directory that nobody
 // but its owner can enter: no group or other permission bits.

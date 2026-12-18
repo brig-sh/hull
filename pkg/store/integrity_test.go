@@ -12,8 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//go:build !windows
-
 package store
 
 import (
@@ -108,6 +106,7 @@ func TestVerifyImageRefusesADamagedCount(t *testing.T) {
 // the image's own modes), and the count must neither fail the pull over it
 // nor disagree with itself later.
 func TestCountRootfsEntriesSkipsAnUnlistableDirectory(t *testing.T) {
+	skipWithoutModeBits(t)
 	if os.Geteuid() == 0 {
 		t.Skip("root lists every directory, so there is nothing to skip")
 	}

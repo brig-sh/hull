@@ -17,34 +17,12 @@
 package bootassets
 
 import (
-	"errors"
-	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
-
-// exitErr is a real *exec.ExitError carrying the given code.
-//
-// It runs a process to get one, because that is what the classifier reads and
-// a hand-rolled errors.New("exit status 12") is precisely the fiction that let
-// the old string-matching taxonomy look correct in tests while being wrong
-// against the real binary.
-func exitErr(t *testing.T, code int) error {
-	t.Helper()
-	err := exec.Command("sh", "-c", fmt.Sprintf("exit %d", code)).Run()
-	var ee *exec.ExitError
-	if !errors.As(err, &ee) {
-		t.Fatalf("wanted an ExitError for code %d, got %v", code, err)
-	}
-	if ee.ExitCode() != code {
-		t.Fatalf("exit code = %d, want %d", ee.ExitCode(), code)
-	}
-	return err
-}
 
 // TestVerifyBundleFailsClosedOnASignatureThatDoesNotVerify is the finding this
 // file exists for.

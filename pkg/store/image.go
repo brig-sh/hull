@@ -51,7 +51,21 @@ func ValidateImageDigest(digest string) error {
 
 // ImageDir returns the cache directory for an image.
 func (s *Store) ImageDir(digest string) string {
-	return filepath.Join(s.rootDir, "images", digest)
+	return filepath.Join(s.rootDir, "images", imageDirName(digest))
+}
+
+// ImagesDir returns the directory the image directories and the pull staging
+// directories live in.
+func (s *Store) ImagesDir() string {
+	return filepath.Join(s.rootDir, "images")
+}
+
+// StagingDirFor returns the directory a pull of digest unpacks into,
+// `<image directory>.tmp-<pid>`. The pid only keeps two pulls' directories
+// apart. It is a sibling of the image directory, so the rename that
+// publishes it stays on one volume.
+func (s *Store) StagingDirFor(digest string) string {
+	return fmt.Sprintf("%s.tmp-%d", s.ImageDir(digest), os.Getpid())
 }
 
 // DeleteImage removes one image from the cache.
@@ -83,7 +97,7 @@ func (s *Store) DeleteImage(digest string) error {
 // displacedImageDir gives each commit or removal its own name, including
 // concurrent operations in one process or in separate PID namespaces.
 func (s *Store) displacedImageDir(digest string) string {
-	return filepath.Join(s.rootDir, "images", fmt.Sprintf("%s.old-%d-%s", digest, os.Getpid(), rand.Text()))
+	return fmt.Sprintf("%s.old-%d-%s", s.ImageDir(digest), os.Getpid(), rand.Text())
 }
 
 // displaceImage is the locked part of DeleteImage. Its returned directory
@@ -104,7 +118,7 @@ func (s *Store) displaceImage(digest, aside string) (*StagingLock, error) {
 		}
 		return nil, fmt.Errorf("failed to lock image directory: %w", err)
 	}
-	if err := os.Rename(s.ImageDir(digest), aside); err != nil {
+	if err := renameRetry(s.ImageDir(digest), aside); err != nil {
 		_ = held.Close()
 		return nil, fmt.Errorf("failed to displace image %s: %w", digest, err)
 	}
@@ -165,6 +179,12 @@ func (s *Store) PublishedImage(digest string) os.FileInfo {
 	if err != nil {
 		return nil
 	}
+	// On Windows the file ID os.SameFile compares is not read by os.Stat.
+	// It is read by path the first time the FileInfo is compared, and by then
+	// the path can name the directory another pull published, which the commit
+	// would take for the one this pull replaces. Comparing it with itself
+	// reads it now; elsewhere it costs nothing.
+	_ = os.SameFile(fi, fi)
 	return fi
 }
 
@@ -224,14 +244,14 @@ func (s *Store) swapImage(stagingDir, finalDir, oldDir string, staging *StagingL
 		if err != nil {
 			return nil, false, fmt.Errorf("failed to displace the previous image: %w", err)
 		}
-		if err := os.Rename(finalDir, oldDir); err != nil {
+		if err := renameRetry(finalDir, oldDir); err != nil {
 			_ = previous.Close()
 			return nil, false, fmt.Errorf("failed to displace the previous image: %w", err)
 		}
 	}
-	if err := os.Rename(stagingDir, finalDir); err != nil {
+	if err := renameRetry(stagingDir, finalDir); err != nil {
 		if previous != nil {
-			_ = os.Rename(oldDir, finalDir) // put the usable image back
+			_ = renameRetry(oldDir, finalDir) // put the usable image back
 			_ = previous.Close()
 		}
 		return nil, false, fmt.Errorf("failed to commit image: %w", err)
@@ -251,7 +271,7 @@ func (s *Store) StagingDirs() ([]string, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	entries, err := os.ReadDir(filepath.Join(s.rootDir, "images"))
+	entries, err := os.ReadDir(s.ImagesDir())
 	if err != nil {
 		return nil, fmt.Errorf("failed to list images directory: %w", err)
 	}
@@ -289,7 +309,7 @@ func (s *Store) RemoveStagingDir(name string) (bool, error) {
 	if name != filepath.Base(name) || !isStagingDir(name) {
 		return false, fmt.Errorf("%q is not a pull staging directory", name)
 	}
-	dir := filepath.Join(s.rootDir, "images", name)
+	dir := filepath.Join(s.ImagesDir(), name)
 	l, err := s.lockStagingForRemoval(dir)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -324,18 +344,22 @@ func (s *Store) lockStagingForRemoval(dir string) (*StagingLock, error) {
 // image.json is missing or corrupt. Such an entry is invisible to every
 // command and still occupies the disk, so reclaiming space has to start from
 // the directory listing rather than from the records.
+//
+// The names are digests: on Windows the `sha256-<hex>` directory name is
+// turned back into `sha256:<hex>`, and a name that is not one is returned as
+// it is.
 func (s *Store) ImageDirNames() ([]string, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	entries, err := os.ReadDir(filepath.Join(s.rootDir, "images"))
+	entries, err := os.ReadDir(s.ImagesDir())
 	if err != nil {
 		return nil, fmt.Errorf("failed to list images directory: %w", err)
 	}
 	var names []string
 	for _, entry := range entries {
 		if entry.IsDir() && !isStagingDir(entry.Name()) {
-			names = append(names, entry.Name())
+			names = append(names, imageDigestFromDirName(entry.Name()))
 		}
 	}
 	return names, nil

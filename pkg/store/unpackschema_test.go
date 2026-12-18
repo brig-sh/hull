@@ -12,13 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//go:build !windows
-
 package store
 
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -89,7 +88,7 @@ func TestUnpackSchemaRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Stat: %v", err)
 	}
-	if perm := fi.Mode().Perm(); perm != 0600 {
+	if perm := fi.Mode().Perm(); runtime.GOOS != "windows" && perm != 0600 {
 		t.Errorf("stamp mode = %04o, want 0600", perm)
 	}
 }

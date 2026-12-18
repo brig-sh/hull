@@ -161,6 +161,14 @@ type InstanceState struct {
 	// UsernsFallback is why a process instance on Linux runs without a
 	// user namespace, when Userns is off.
 	UsernsFallback string `json:"usernsFallback,omitempty"`
+	// VMMGroupLeader records, on Windows, that the VMM was started as the
+	// leader of a process group of its own on a console of its own. Only
+	// then can a console control event be sent to it alone: a group id that
+	// names no group is taken as 0, which is every process on the console,
+	// and a foreground VMM shares the user's console with their shell. It is
+	// false on other systems, and on records an older hull wrote, which are
+	// then ended without the event.
+	VMMGroupLeader bool `json:"vmmGroupLeader,omitempty"`
 }
 
 // StatusStarting marks the one moment an instance has no pid to record: the
@@ -286,15 +294,16 @@ func New(rootDir string) (*Store, error) {
 		rootDir = filepath.Join(home, rootDir[1:])
 	}
 
-	if err := os.MkdirAll(rootDir, 0700); err != nil {
+	if err := ensureRoot(rootDir); err != nil {
 		return nil, fmt.Errorf("failed to create store root: %w", err)
 	}
 
 	store := &Store{rootDir: rootDir}
 
-	// Create subdirectories
+	// Create subdirectories. Each gets an owner-only list of its own on
+	// Windows; see ensureStoreDir.
 	for _, subdir := range []string{"images", "instances"} {
-		if err := os.MkdirAll(filepath.Join(rootDir, subdir), 0700); err != nil {
+		if err := ensureStoreDir(filepath.Join(rootDir, subdir)); err != nil {
 			return nil, fmt.Errorf("failed to create store subdirectory %s: %w", subdir, err)
 		}
 	}
@@ -319,7 +328,7 @@ func (s *Store) SaveImage(digest string, metadata *ImageMetadata) (string, error
 	}
 	defer unlock()
 
-	imageDir := filepath.Join(s.rootDir, "images", digest)
+	imageDir := s.ImageDir(digest)
 	if err := os.MkdirAll(imageDir, 0700); err != nil {
 		return "", fmt.Errorf("failed to create image directory: %w", err)
 	}
@@ -354,7 +363,7 @@ func (s *Store) RefreshImage(digest string, metadata *ImageMetadata) error {
 	}
 	defer unlock()
 
-	imageDir := filepath.Join(s.rootDir, "images", digest)
+	imageDir := s.ImageDir(digest)
 	fi, err := os.Stat(imageDir)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -420,7 +429,7 @@ func WriteImageMetadata(dir string, metadata *ImageMetadata) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("failed to write image metadata: %w", err)
 	}
-	if err := os.Rename(tmpName, filepath.Join(dir, "image.json")); err != nil {
+	if err := renameRetry(tmpName, filepath.Join(dir, "image.json")); err != nil {
 		return fmt.Errorf("failed to write image metadata: %w", err)
 	}
 
@@ -446,7 +455,7 @@ func isStagingDir(name string) bool {
 func (s *Store) ImageComplete(digest string) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return imageDirComplete(filepath.Join(s.rootDir, "images", digest))
+	return imageDirComplete(s.ImageDir(digest))
 }
 
 // imageDirComplete is ImageComplete for a caller that already holds the store
@@ -511,8 +520,8 @@ func (s *Store) GetImage(digest string) (*ImageMetadata, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	metaPath := filepath.Join(s.rootDir, "images", digest, "image.json")
-	data, err := os.ReadFile(metaPath)
+	metaPath := filepath.Join(s.ImageDir(digest), "image.json")
+	data, err := readFileRetry(metaPath)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, ErrImageNotFound
@@ -533,7 +542,7 @@ func (s *Store) ListImages() ([]*ImageMetadata, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	imagesDir := filepath.Join(s.rootDir, "images")
+	imagesDir := s.ImagesDir()
 	entries, err := os.ReadDir(imagesDir)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list images directory: %w", err)
@@ -546,7 +555,7 @@ func (s *Store) ListImages() ([]*ImageMetadata, error) {
 		}
 
 		metaPath := filepath.Join(imagesDir, entry.Name(), "image.json")
-		data, err := os.ReadFile(metaPath)
+		data, err := readFileRetry(metaPath)
 		if err != nil {
 			continue // Skip invalid entries
 		}
@@ -564,7 +573,7 @@ func (s *Store) ListImages() ([]*ImageMetadata, error) {
 
 // ImageRootfsDir returns the rootfs directory for an image
 func (s *Store) ImageRootfsDir(digest string) string {
-	return filepath.Join(s.rootDir, "images", digest, "rootfs")
+	return filepath.Join(s.ImageDir(digest), "rootfs")
 }
 
 // CreateInstance initializes a new instance directory
@@ -661,7 +670,7 @@ func (s *Store) SaveInstance(state *InstanceState) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("failed to write instance state: %w", err)
 	}
-	if err := os.Rename(tmpName, stateFile); err != nil {
+	if err := renameRetry(tmpName, stateFile); err != nil {
 		return fmt.Errorf("failed to write instance state: %w", err)
 	}
 
@@ -723,7 +732,7 @@ func (s *Store) GetInstance(id string) (*InstanceState, error) {
 // show it, and inspect must not answer with the absence sentence.
 func (s *Store) readInstance(id string) (*InstanceState, error) {
 	stateFile := filepath.Join(s.rootDir, "instances", id, "state.json")
-	data, err := os.ReadFile(stateFile)
+	data, err := readFileRetry(stateFile)
 	if err != nil {
 		if os.IsNotExist(err) {
 			if _, statErr := os.Stat(filepath.Dir(stateFile)); os.IsNotExist(statErr) {

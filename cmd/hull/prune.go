@@ -199,7 +199,7 @@ func pruneTargets(s *store.Store, all bool) ([]pruneTarget, error) {
 			name:    name,
 			staging: true,
 			reason:  reason,
-			bytes:   store.DirDiskUsage(filepath.Join(s.RootDir(), "images", name)),
+			bytes:   store.DirDiskUsage(filepath.Join(s.ImagesDir(), name)),
 		})
 	}
 

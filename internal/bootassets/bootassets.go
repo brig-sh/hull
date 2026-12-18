@@ -50,6 +50,8 @@ import (
 	"github.com/google/go-containerregistry/pkg/crane"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/sirupsen/logrus"
+
+	"github.com/brig-sh/hull/pkg/store"
 )
 
 var log = logrus.WithField("subsystem", "bootassets")
@@ -377,7 +379,9 @@ func writeFile(path string, r io.Reader, perm os.FileMode, rec *File) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("close %s: %w", path, err)
 	}
-	if err := os.Rename(tmpName, path); err != nil {
+	// On Windows the kernel being replaced may be held open for a moment by
+	// a scanner, or by a VM that is booting from it; see store.RenameRetry.
+	if err := store.RenameRetry(tmpName, path); err != nil {
 		return fmt.Errorf("install %s: %w", path, err)
 	}
 	return nil

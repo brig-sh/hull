@@ -910,7 +910,7 @@ func runInstance(ctx context.Context, cmd *cli.Command) error {
 				return fmt.Errorf("resolve unpacked OCI rootfs: %w", resolveErr)
 			}
 			if overlayBlock {
-				layout, err := prepareOverlayBlockRootfs(ctx, filepath.Join(s.RootDir(), "images"),
+				layout, err := prepareOverlayBlockRootfs(ctx, s.ImagesDir(),
 					resolved, s.InstanceDir(instanceName))
 				if err != nil {
 					return err

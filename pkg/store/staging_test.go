@@ -12,8 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//go:build !windows
-
 package store
 
 import (
@@ -83,8 +81,8 @@ func TestDirDiskUsageCountsAHardLinkOnce(t *testing.T) {
 // of a pull that is gone -- whose lock died with it -- must not.
 func TestSweepStagingLeavesALockedDirectoryAlone(t *testing.T) {
 	s := newTestStore(t)
-	live := []string{stagingTestDigest + ".tmp-1", stagingTestDigest + ".old-1"}
-	gone := []string{stagingTestDigest + ".tmp-2", stagingTestDigest + ".old-2"}
+	live := []string{imageDirName(stagingTestDigest) + ".tmp-1", imageDirName(stagingTestDigest) + ".old-1"}
+	gone := []string{imageDirName(stagingTestDigest) + ".tmp-2", imageDirName(stagingTestDigest) + ".old-2"}
 	for _, name := range live {
 		holdStaging(t, plantStaging(t, s, name))
 	}
@@ -127,7 +125,7 @@ func TestSweepStagingLeavesALockedDirectoryAlone(t *testing.T) {
 // when a pull holds it, so a pull that started between the two is safe.
 func TestRemoveStagingDirRefusesALockedDirectory(t *testing.T) {
 	s := newTestStore(t)
-	name := stagingTestDigest + ".tmp-1"
+	name := imageDirName(stagingTestDigest) + ".tmp-1"
 	l := holdStaging(t, plantStaging(t, s, name))
 	if _, err := s.RemoveStagingDir(name); !errors.Is(err, ErrStagingInUse) {
 		t.Fatalf("RemoveStagingDir on a locked directory = %v, want ErrStagingInUse", err)
@@ -145,7 +143,7 @@ func TestRemoveStagingDirRefusesALockedDirectory(t *testing.T) {
 // from under the pull. Releasing the lock is what makes it sweepable.
 func TestCreateStagingIsHeldUntilClosed(t *testing.T) {
 	s := newTestStore(t)
-	name := stagingTestDigest + ".tmp-1"
+	name := imageDirName(stagingTestDigest) + ".tmp-1"
 	dir := filepath.Join(s.RootDir(), "images", name)
 	l, err := CreateStaging(dir)
 	if err != nil {
@@ -170,7 +168,7 @@ func TestCreateStagingIsHeldUntilClosed(t *testing.T) {
 // lock is made again, and the pull ends up holding the one it will write to.
 func TestCreateStagingKeepsTheNameItLocked(t *testing.T) {
 	s := newTestStore(t)
-	name := stagingTestDigest + ".tmp-1"
+	name := imageDirName(stagingTestDigest) + ".tmp-1"
 	dir := filepath.Join(s.RootDir(), "images", name)
 	l, err := CreateStaging(dir)
 	if err != nil {
@@ -195,7 +193,7 @@ func TestCreateStagingKeepsTheNameItLocked(t *testing.T) {
 // is already gone is not a failed removal.
 func TestRemoveStagingDirAcceptsAGoneDirectory(t *testing.T) {
 	s := newTestStore(t)
-	got, err := s.RemoveStagingDir(stagingTestDigest + ".tmp-1")
+	got, err := s.RemoveStagingDir(imageDirName(stagingTestDigest) + ".tmp-1")
 	if err != nil {
 		t.Fatalf("RemoveStagingDir on a directory that is not there: %v", err)
 	}

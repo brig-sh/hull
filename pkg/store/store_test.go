@@ -12,8 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//go:build !windows
-
 package store
 
 import (
@@ -81,7 +79,7 @@ func TestImageComplete(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			s := newTestStore(t)
-			imageDir := filepath.Join(s.RootDir(), "images", testDigest)
+			imageDir := s.ImageDir(testDigest)
 
 			if tt.metadata {
 				saveTestImage(t, s, "example.com/img:tag")
@@ -152,7 +150,7 @@ func TestWriteImageMetadataIsReadableByGetImage(t *testing.T) {
 	s := newTestStore(t)
 	// Mimic the pull path: metadata written into a staging dir that is then
 	// renamed into place, so rootfs and metadata appear together.
-	staging := filepath.Join(s.RootDir(), "images", testDigest+".tmp-1")
+	staging := filepath.Join(s.RootDir(), "images", imageDirName(testDigest)+".tmp-1")
 	if err := os.MkdirAll(filepath.Join(staging, "rootfs"), 0755); err != nil {
 		t.Fatalf("MkdirAll: %v", err)
 	}
@@ -162,7 +160,7 @@ func TestWriteImageMetadataIsReadableByGetImage(t *testing.T) {
 	if err := WriteUnpackSchema(staging); err != nil {
 		t.Fatalf("WriteUnpackSchema: %v", err)
 	}
-	if err := os.Rename(staging, filepath.Join(s.RootDir(), "images", testDigest)); err != nil {
+	if err := os.Rename(staging, s.ImageDir(testDigest)); err != nil {
 		t.Fatalf("Rename: %v", err)
 	}
 
@@ -184,7 +182,7 @@ func TestListImagesIgnoresStagingDirs(t *testing.T) {
 	// Leftovers from an interrupted pull must not surface as images. They now
 	// carry an image.json too, since the pull path stages metadata alongside
 	// the rootfs, so the directory name is the only thing telling them apart.
-	for _, name := range []string{testDigest + ".tmp-123", testDigest + ".old-123"} {
+	for _, name := range []string{imageDirName(testDigest) + ".tmp-123", imageDirName(testDigest) + ".old-123"} {
 		dir := filepath.Join(s.RootDir(), "images", name)
 		if err := os.MkdirAll(filepath.Join(dir, "rootfs"), 0755); err != nil {
 			t.Fatalf("MkdirAll: %v", err)

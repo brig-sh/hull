@@ -111,7 +111,7 @@ func sameInode(f *os.File, path string) bool {
 // could start between the question and the delete; RemoveStagingDir takes
 // the lock itself and holds it while it deletes.
 func (s *Store) StagingInFlight(name string) bool {
-	l, err := lockDir(filepath.Join(s.rootDir, "images", name), false)
+	l, err := lockDir(filepath.Join(s.ImagesDir(), name), false)
 	if err != nil {
 		return errors.Is(err, ErrStagingInUse)
 	}
