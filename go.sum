@@ -4,8 +4,8 @@ github.com/Microsoft/go-winio v0.6.4 h1:kJF2pamtYCWXf0xAT8sAkwKC0pMl2HYBrRPHAqyU
 github.com/Microsoft/go-winio v0.6.4/go.mod h1:1xl5JXG4ze/m74GH6Dc4Mwxfc3VL5siRVQjIAlHH07U=
 github.com/Microsoft/hcsshim v0.15.0 h1:AWiHGf0+9f7cDcfhuU3zXORCAPmIOWzTYfHhcrMcx3U=
 github.com/Microsoft/hcsshim v0.15.0/go.mod h1:eStXUkML1Fmkgmwr6XHbYkBC1j7p2FA8ZtA9dyRMbts=
-github.com/NOFireAI/urunit/go v0.0.0-20261213000336-92c171c0703d h1:sdB08ej/MWgck+3E0lvejTYM6a990YrFQBFihbx87Qk=
-github.com/NOFireAI/urunit/go v0.0.0-20261213000336-92c171c0703d/go.mod h1:1W4fpE0ByQp6o0WkoQ8JmHxfC1UQZrTCXoCzAUrqt9U=
+github.com/NOFireAI/urunit/go v0.0.0-20261218080529-0daa33b9a49c h1:tzZgcIaO/ZNMCifV0AigVXfOI42Lsfc+eGDKke+xdP8=
+github.com/NOFireAI/urunit/go v0.0.0-20261218080529-0daa33b9a49c/go.mod h1:1W4fpE0ByQp6o0WkoQ8JmHxfC1UQZrTCXoCzAUrqt9U=
 github.com/apparentlymart/go-cidr v1.1.1 h1:oEEk8CE0HP0YpHxsegk/TaOtR2FLHdWv4p3eM4ceUwg=
 github.com/apparentlymart/go-cidr v1.1.1/go.mod h1:EBcsNrHc3zQeuaeCeCtQruQm+n9/YjEn/vI25Lg7Gwc=
 github.com/armon/go-proxyproto v0.0.0-20210323213023-7e956b284f0a/go.mod h1:QmP9hvJ91BbJmGVGSbutW19IC0Q9phDCLGaomwTJbgU=
