@@ -246,10 +246,10 @@ every instance on it answers to the same rules. Joining needs root; see
 [networking.md](networking.md#two-join-mechanisms) and
 [process-isolation.md](process-isolation.md#network).
 
-## Process instances on macOS
+## Process instances on macOS and Windows
 
-A process instance on macOS joins a gateway as a proxy member. It has no
-network device, so its connections go through the gateway's HTTP proxy.
+A process instance on macOS or Windows joins a gateway as a proxy member. It
+has no network device, so its connections go through the gateway's HTTP proxy.
 The proxy checks each connection against the policy in force when the
 connection is made. See [process-isolation.md](process-isolation.md#network)
 for how the instance reaches the proxy.
@@ -293,10 +293,12 @@ The address must then pass the policy as any other does.
 closes each tunnel that the new policy refuses, as it does for a guest.
 
 **Lifetime.** The proxy member, and its listener, live as long as the
-holder's connection to the gateway: hull's init, which keeps it for the
-instance's whole life. When that connection closes, the gateway removes the
-member and closes its tunnels. When the gateway ends the member first, by
-exiting or restarting, the init stops the instance: the sandbox would
+holder's connection to the gateway: hull's init on macOS, hull on a
+foreground Windows run, and `hull __process-host` on a detached one, which
+ends with the job on stop or rm. The holder keeps it for the instance's whole
+life. When that connection closes, the gateway removes the member and closes
+its tunnels. When the gateway ends the member first, by exiting or
+restarting, the holder stops the instance: the sandbox or the relay would
 otherwise keep allowing a loopback port that any local process could bind
 next. hull joins only a control socket that you or root own, in a directory
 that you or root own and that nobody else may enter. See
@@ -344,13 +346,14 @@ the filtering. The proxy member refuses IPv6 targets, literal or resolved, for
 the same reason, and an address on the gateway's own subnet, which the host's
 routes would not reach the guest at.
 
-**Process instances outside the proxy.** A process instance on macOS reaches
-the network through its proxy and its loopback ports. Other traffic is denied
-by the sandbox, and the gateway never carries it. That includes name lookups:
-the Seatbelt profile denies `/private/var/run/mDNSResponder` and its mach
-services, so a lookup cannot reach the host's resolver past the gateway's
-policy. The process resolves no external name itself; a name it sends through
-the proxy is resolved by the gateway.
+**Process instances outside the proxy.** A process instance on macOS or Windows
+reaches the network through its proxy and its loopback ports. Other traffic is
+denied by the sandbox or the AppContainer, and the gateway never carries it. On
+macOS that includes name lookups: the Seatbelt profile denies
+`/private/var/run/mDNSResponder` and its mach services, so a lookup cannot
+reach the host's resolver past the gateway's policy. The process resolves no
+external name itself; a name it sends through the proxy is resolved by the
+gateway.
 
 ## The gateway itself
 

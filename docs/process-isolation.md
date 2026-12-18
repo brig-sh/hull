@@ -25,6 +25,9 @@ rest of your system:
   seccomp profile, `no_new_privs`, masked and read-only paths, and AppArmor
   when the host enforces it. Its capabilities are set out in
   [Linux hardening](#linux-hardening-and-what-it-is-not).
+- On Windows, the process runs in an AppContainer of its own with no
+  capabilities, inside a job object (see
+  [Windows: AppContainer](#windows-appcontainer)).
 
 The mode needs no boot assets, because it boots no kernel.
 
@@ -41,7 +44,7 @@ compromise.
 
 ## The boundary
 
-The process shares the host kernel on both systems. This is the one fact the
+The process shares the host kernel on every system. This is the one fact the
 rest of this page depends on. `hull inspect` prints it as
 `"sharedKernel": true` for every process instance.
 
@@ -314,6 +317,182 @@ profile and the capability set but not the AppArmor profile.
 The Linux mode does not add a separate file system view. The image's root file
 system is the container's root, and it is not the host's.
 
+## Windows: AppContainer
+
+On Windows each process instance runs in an AppContainer of its own, with
+no capabilities, inside a job object that holds its whole tree. The image
+must have a `windows/<arch>` entry, and the process shares the host's
+kernel, as on the other systems.
+
+### What the AppContainer denies
+
+hull creates one AppContainer profile per instance, named
+`hull.<id>.<8 hex of the store>`, and removes it with `hull rm`. The process
+gets the profile's SID and nothing else: no capability, and no loopback
+exemption. Measured on Windows Server 2025 (10.0.26100):
+
+- It reads what Windows gives every AppContainer, which is the system's own
+  directories (`C:\Windows\System32` and the like), and nothing of yours: not
+  your profile, not `C:\Windows\Temp`, not another drive's folders, not the
+  store, not another instance's home.
+- It reaches no network: `1.1.1.1:443` is refused, and so is every host
+  loopback port. A loopback listener inside the same AppContainer is
+  reachable, which is what the relay below uses.
+- It reaches no AF_UNIX socket but one whose access list names its SID: a
+  socket of another program of yours is refused (`WSAEACCES`).
+- It cannot open the `NUL` device. A program that starts a child with an
+  unset standard stream, as Go's `os/exec` does by opening `NUL`, fails to
+  start it; hand the child the parent's own streams instead.
+
+What it may use is given to its SID by access entries, inherited by
+everything below the path, and recorded in the instance record (`grants` in
+`hull inspect`):
+
+- read and run: the image's unpacked root, the `--exec-host` binary's
+  directory, the copy of hull the relay runs from, and each `-v path:ro`;
+- read, write and delete: the instance's `home` and `tmp`, and each
+  `-v path`.
+
+An entry is never put on a drive root, on a user profile root or on a
+directory that holds one, or on the store or a directory that holds it, and
+a volume inside the store is refused. A read-only `-v` inside a writable
+one is refused too: the entries for one SID add up, so the inner directory
+would stay writable. `hull rm` takes every entry back and deletes the
+profile. Every run has a profile, and so a SID, of its own, so an entry that
+could not be taken back (a path that moved, a failed revoke) is never
+inherited by a later run of the same name. Edits of an access list are
+serialized across the hull processes on a store, from any logon session,
+by a lock on `acl.lock` in the store root. It is not a named kernel object,
+which another user could create first and hold: the file is made
+owner-only, one owned by another user is refused, and a wait for the lock
+gives up after two minutes with an error.
+
+Windows sets `TEMP`, `TMP` and `LOCALAPPDATA` of an AppContainer process to
+`<USERPROFILE>\AppData\Local\Packages\<profile>\AC`. hull sets `USERPROFILE`
+and `HOME` to the instance's home, so those folders are in the home, and
+creates them.
+
+### Mitigations
+
+The process also starts with these process mitigations, chosen so ordinary
+command-line tools keep working: heap termination on corruption, bottom-up
+ASLR, strict handle checks, legacy extension points disabled, no image loads
+from a remote share or with a low mandatory label, and system32 preferred
+for image loads. There is no child-process policy, since agents start
+children, no prohibition of dynamic code, which a JIT needs, and no win32k
+lockout.
+
+### Loopback ports: the relay
+
+`--allow-loopback-port N` reaches the host's `127.0.0.1:N` through a relay in
+two halves. Neither is the loopback exemption, which opens every port at once
+(measured), and which Windows Firewall rules do not narrow, since the firewall
+does not filter loopback.
+
+- The container half is `hull __relay`, run from a copy of hull in the
+  instance's `bin` directory, in the instance's AppContainer and job. It
+  listens on `<addr>:N` for each allowed port and carries each connection to
+  an AF_UNIX socket in the instance's `sock` directory, one per port.
+- The host half listens on those sockets, outside the container. Each
+  socket's access list names the instance's SID, and nothing else of the
+  directory is given. A connection opens with one line naming the port, and
+  the host half connects it to `127.0.0.1:N` only when the line names its
+  socket's port. A foreground run serves it in hull itself; a detached run
+  leaves `hull __process-host` behind for it (see below).
+
+`<addr>` is not `127.0.0.1`. Ports are one namespace for the whole machine,
+so the container half cannot listen on `127.0.0.1:N` while the host's own
+service holds it, and that service is the one it is there to reach
+(measured: the bind fails). Each instance gets an address of its own in
+`127.0.0.0/8`, from a hash of its name, whether it allows ports or not.
+
+- A client in the instance must connect to `$HULL_LOOPBACK_ADDR:N`. A client
+  that connects to `127.0.0.1:N` is refused, as every host loopback port is.
+- `hull inspect` prints the address as `loopbackAddr`, as it prints
+  `127.0.0.1` on macOS, and brig builds the URLs it hands the instance from
+  that field, so the same caller works on both.
+- A host service that listens on a wildcard address, `0.0.0.0:N` or
+  `[::]:N`, holds `N` on every loopback address, so the relay cannot listen
+  for it and the run fails, naming the port. Bind the service to
+  `127.0.0.1:N` to relay it.
+- The proxy of a gateway member (`--gateway-sock`) is reached through the same
+  relay, at the instance's loopback address, on a port of its own. The proxy
+  variables name that address.
+
+### Lifecycle on Windows
+
+Each instance has a job object, `Global\hull-<16 hex of the store>-<id>`,
+owned by you and closed to other users, that kills every process in it when
+its last handle closes. The command, each `hull exec`, the relay and the
+command's children are all in it.
+
+- A foreground run holds the job itself. When the command ends, hull
+  terminates the job, which ends whatever the command left.
+- A detached run (`-d`) starts `hull __process-host <id>` in the job and
+  outside the AppContainer. It holds the job open, serves the host half of
+  the relay, waits for the command to end, records the exit, and terminates
+  the job, itself with it.
+- The first process is hull's init, which runs from the copy of hull in the
+  instance's `bin` directory, unless `--init none` runs the command as the
+  first process. See [The init](#the-init).
+- `hull stop` terminates the job, waits up to `--timeout` for its processes
+  to go, and records the instance stopped. `hull rm` refuses a running
+  instance, and `hull rm --force` stops it first; then it takes back the
+  access entries and deletes the profile.
+- `hull exec` runs the command in the instance's AppContainer and job, with
+  the instance's environment, after checking an `--exec-host` binary's
+  sha256 again. `--user` is refused unless it names you.
+- `hull ps` shows `process` in the ISOLATION column, and `hull inspect`
+  prints the boundary's mechanism as "a host process in an AppContainer
+  with no capabilities, its tree held by a job object".
+
+Output to a console goes through the same guest output filter as a
+microVM's. The command never holds hull's console: it starts on a console
+of its own that has no window, its output reaches a console through a pipe
+that hull filters, and a console input is copied to it through a pipe, so it
+can neither write keystrokes into the buffer your shell reads next nor open
+`CONOUT$` to write around the filter. A detached run's output goes to the
+instance's log, which `hull logs` reads.
+
+### Images, `--exec-host` and volumes on Windows
+
+hull pulls the index's `windows/<arch>` entry, and an image without one is
+refused with the platforms its index has. The layers are unpacked as they are
+into the image's `rootfs` directory in the store: the files under a Windows
+layer's `Files/`, or the whole of a plain tar; registry hives are skipped,
+and so are symbolic links, which NTFS makes only with a privilege. Each path
+the image names, `C:\app\run.exe` or `/app/run.exe`, is read under that
+root, as on macOS; a bare command name is looked up on the image's `PATH`,
+mapped under the root, and then on yours.
+
+`--exec-host C:\path\tool.exe` runs a host `.exe` in place. hull records its
+sha256 and checks it before the start and before every exec, and refuses a
+binary in the store or in a read-write volume, or one reached through a link.
+With `--idle` the binary is granted and pinned the same way but does not run,
+and `hull exec` runs it (see [Idle](#idle)).
+
+`-v C:\path`, `-v C:\path:ro` and `-v C:\path:C:\path` name a host directory
+the process may use at its own path. A destination other than the source,
+a path through a link, a drive root, your profile root and the store are
+refused.
+
+`--mem` and `--cpus` are refused: a process instance on Windows has no limit
+yet. So are `--net` other than `none`, `--gateway-cidr`, `--hostname`,
+`--add-host`, `--annotation` and the other VM flags.
+
+### What the AppContainer does not cover
+
+- The process shares the host kernel. A kernel bug an AppContainer process
+  can reach is an escape.
+- Named objects: the process has a namespace of its own for the objects it
+  creates, but a named object another program created with an access list
+  that admits ALL APPLICATION PACKAGES is reachable.
+- Your other processes are not confined. A program of yours outside the
+  container can open the instance's processes, write its home, and connect
+  to the relay's sockets, as it can any of your files.
+- Anything Windows grants ALL APPLICATION PACKAGES is readable, which is
+  most of `C:\Windows` and `C:\Program Files`.
+
 ## Network
 
 A process instance has one of three network modes.
@@ -337,25 +516,34 @@ A process instance has one of three network modes.
   the tap when that namespace goes. See [networking.md](networking.md) and
   [network-egress.md](network-egress.md).
 
-On macOS, a process instance joins a gateway as a proxy member. It takes
-`--gateway-sock` alone, and it has no address on the gateway's subnet, so
-`--gateway-cidr` and any `--net` value other than `none` are refused. The
-connection that keeps the member on the gateway is held by hull's init, so
-`--init none` cannot be combined with `--gateway-sock`.
+On macOS and Windows, a process instance joins a gateway as a proxy member.
+It takes `--gateway-sock` alone, and it has no address on the gateway's
+subnet, so `--gateway-cidr` and any `--net` value other than `none` are
+refused. The connection that keeps the member on the gateway is held by
+hull's init on macOS, so `--init none` cannot be combined with
+`--gateway-sock` there. On Windows hull holds it for a foreground run, and
+`hull __process-host` for a detached one, so `--init none` is accepted.
 
 The member, and the proxy's listener with it, lives as long as that
 connection: the instance's whole life, not one request. The loopback port the
-sandbox allows is the listener's, so the instance must not outlive it, or
-another local process could take the port and the instance would reach it.
-When the gateway ends the member, because it exits, restarts or drops the
-connection, the init stops the instance. It kills the command's group and
-then every process of its sandbox, itself included, with `kill(-1)`. The
-profile lets a process signal its own sandbox alone, so nothing else of yours
-is touched. The instance ends killed by `SIGKILL`, after the init writes the
-reason to its stderr. A `hull exec` running in the instance sees the init
-gone and stops every process of the instance, its own command included. A
-process an earlier exec left behind in a sandbox of its own is not reached
-until `hull stop` or `hull rm`.
+sandbox or the relay allows is the listener's, so the instance must not
+outlive it, or another local process could take the port and the instance
+would reach it. When the gateway ends the member, because it exits, restarts
+or drops the connection, the holder stops the instance:
+
+- On macOS the init kills the command's group and then every process of its
+  sandbox, itself included, with `kill(-1)`. The profile lets a process
+  signal its own sandbox alone, so nothing else of yours is touched. The
+  instance ends killed by `SIGKILL`, after the init writes the reason to its
+  stderr. A `hull exec` running in the instance sees the init gone and stops
+  every process of the instance, its own command included. A process an
+  earlier exec left behind in a sandbox of its own is not reached until
+  `hull stop` or `hull rm`.
+- On Windows hull, or `hull __process-host`, terminates the instance's job,
+  with exit status 125, which ends every process in it. A foreground run
+  then fails, naming the gateway. So does `hull run -d` when the gateway
+  ends the member before the command has started: the run removes the
+  instance, and nothing is left running or recorded.
 
 hull checks the control socket before it joins: the socket must be a socket
 that you or root own, in a directory that you or root own and that nobody
@@ -368,7 +556,7 @@ The gateway runs an HTTP proxy for the instance. hull sets `HTTP_PROXY`,
 address is `proxyAddr` in `hull inspect`. The gateway applies its egress policy
 to each connection the proxy opens. Traffic that does not use the proxy is
 still denied. See
-[network-egress.md](network-egress.md#process-instances-on-macos).
+[network-egress.md](network-egress.md#process-instances-on-macos-and-windows).
 
 ### Loopback ports
 
@@ -464,8 +652,9 @@ Use `--exec-host` (below) to run a binary from the host instead.
 ## `--exec-host`
 
 `--exec-host PATH` runs a host binary under the instance's sandbox profile. On
-macOS it runs instead of an image. On Linux it runs inside the image (see
-below). It works only with `--isolation process`. hull
+macOS and Windows it runs instead of an image (see
+[Windows: AppContainer](#windows-appcontainer)). On Linux it runs inside the
+image (see below). It works only with `--isolation process`. hull
 runs the binary where it is, by its real path, so a binary that loads its
 libraries through `@rpath` or `@loader_path`, as Homebrew's `node` or a JDK's
 `java` do, finds them beside it. hull records the real path and the binary's
@@ -532,8 +721,8 @@ with the links resolved, by the same rules. A read-write share that holds
 `DIR` or its mount point, a read-write share whose source lies inside `DIR`,
 which would let the instance change files the binary loads, and a share that
 would sit under `DIR` are refused too. `--exec-host-dir` is Linux only: on
-macOS the instance reads the binary's directory already, and `hull run`
-refuses the flag there.
+macOS and Windows the instance reads the binary's directory already, and
+`hull run` refuses the flag there.
 
 hull records the binary's sha256 in the instance's labels. It checks the
 digest when the run starts and at every `hull exec`, and refuses to go on when
@@ -575,7 +764,8 @@ the instance up.
 - `hull` requires hull's init. The run fails when hull cannot serve as one.
 - `none` runs the command as the first process. A run with no command is
   refused. On macOS, `none` cannot be combined with `--gateway-sock`, since
-  the init holds the gateway connection.
+  the init holds the gateway connection. On Windows `none` is accepted, and
+  the command is the instance's first process.
 - `urunit` runs the image's urunit as the first process. urunit reboots the
   instance when its app exits, and it exits with status 1 whatever the app's
   status was. It cannot stay up without an app, so a run with no command is
@@ -604,17 +794,24 @@ Where the init runs depends on the system:
   instance's sandbox closes; the command runs without hull's init`.
   `hull version --json` reports `capabilities.run.processInit` false for
   such a binary.
+- On Windows, the init runs from the copy of hull in the instance's `bin`
+  directory. It starts the command with inherited handles, so the command
+  shares the instance's job and AppContainer.
 
 On Linux and macOS, the init forwards `SIGTERM`, `SIGINT`, `SIGHUP`,
 `SIGQUIT`, `SIGUSR1`, `SIGUSR2` and `SIGWINCH` to the command's process
-group.
+group. On Windows, it waits for the command and forwards nothing. The job
+object holds the command's processes.
 
 When the command ends, the init exits with its status. A command killed by a
 signal exits with 128 plus the signal number. A command that cannot be found
 exits 127, and one that cannot be run exits 126. The init exits 125 when it
 fails, and when the gateway ends the instance's proxy member (on macOS the
 instance then ends by `SIGKILL`, see [Network](#network)). With no command,
-the init exits 0 on `TERM`, `INT`, `HUP` or `QUIT`.
+the init exits 0 on `TERM`, `INT`, `HUP` or `QUIT` on Linux and macOS, and on
+an interrupt on Windows. On Windows `hull stop` and `hull rm --force`
+terminate the instance's job with status 1, so the instance's recorded exit
+status is 1 after a stop, with a command or without.
 
 On Linux and macOS, when the init owns the terminal, the command is the
 terminal's foreground group. A `^Z` stops it, and the init continues it, since
@@ -631,28 +828,29 @@ init's reason, such as `the command did not start: nosuchcmd: command not
 found`, and removes the instance. The init reports through a FIFO that hull
 makes in the log's directory and binds at `/dev/.hull-init-status`: whether it
 executed the command, or that it idles without one. hull waits for that line
-before it reports the instance started. On macOS hull resolves the command
-before the process starts, so a missing one fails the run there already: the
-command must be an executable file, by its path, or in a directory of the
-instance's PATH for a bare name, and a detached run fails rather than report
-an instance that exits 127.
+before it reports the instance started. On macOS and Windows hull resolves the
+command before the process starts, so a missing one fails the run there
+already: on macOS, the command must be an executable file, by its path, or
+in a directory of the instance's PATH for a bare name, and a detached run
+fails rather than report an instance that exits 127.
 
 ### Idle
 
 `--idle` runs hull's init with no command, whatever the image names. The
 image's entrypoint and cmd are ignored, as if it named none, so the instance
 stays up until it is stopped, and `hull exec` runs in it as usual. A stop
-ends it at once: the init exits 0 on `TERM`.
+ends it at once: the init exits 0 on `TERM`, and on Windows the job ends it.
 It suits an image whose command would exit, or do work the caller does not
 want, when all the caller wants is a sandbox to exec into.
 
 With `--exec-host`, `--idle` keeps the binary for `hull exec` and runs
 nothing: hull binds the binary as it would for a run that runs it, the file
 alone or its `--exec-host-dir` directory on Linux, read-only and id-mapped
-in a user namespace, and its directory opened for read on macOS. It records
-the binary's sha256, and checks it before every `hull exec`, which refuses a
-binary that changed, whatever command the exec runs. On Linux the image is
-still the first argument; on macOS an `--exec-host` run names no image:
+in a user namespace, and its directory opened for read on macOS and
+Windows. It records the binary's sha256, and checks it before every
+`hull exec`, which refuses a binary that changed, whatever command the exec
+runs. On Linux the image is still the first argument; on macOS and Windows
+an `--exec-host` run names no image:
 
 ```
 hull run -d --isolation process --idle --exec-host /opt/tool/bin/tool IMAGE   # Linux
@@ -847,8 +1045,8 @@ binary in hull's or containerd's state, under a read-write share, or where a
 read-write share would hold its mount point, and `--exec-host-dir` refuses
 what [`--exec-host` on Linux](#--exec-host-on-linux) lists.
 
-On macOS, `--init urunit` is refused, and so is `--init none` with
-`--gateway-sock`. On every system `--idle` is refused
+On macOS and Windows, `--init urunit` is refused, and on macOS so is
+`--init none` with `--gateway-sock`. On every system `--idle` is refused
 with a command, with arguments for the `--exec-host` binary, and with an
 `--init` other than `auto` or `hull` (see [Idle](#idle)). `--gateway-cidr` is refused, and so is any `--net` value other
 than `none`.

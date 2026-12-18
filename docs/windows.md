@@ -249,6 +249,9 @@ with `Stop-Process`. The console path is not part of the script.
 
 `--project` (compose supervision) is not ported.
 
+On Windows, `--gateway-sock` also joins a process instance, as a proxy member.
+See [Process isolation](#process-isolation).
+
 ## Stopping an instance
 
 `hull stop <id>` ends the guest in stages, inside its `--timeout` budget:
@@ -365,6 +368,46 @@ against them:
 - A share is served by hvi as `\\?\<path>`, so drive paths with backslashes
   work as given.
 
+## Process isolation
+
+`hull run --isolation process` runs an image built for Windows, its index's
+`windows/<arch>` entry, as a process on the host, in an AppContainer of its
+own with no capabilities and a job object that holds its tree. Its layers
+are unpacked into the store, as they are, and never booted. `--exec-host`,
+`--volume` and `--allow-loopback-port` work; the last through a relay, since
+an AppContainer reaches no host loopback port. See
+[process-isolation.md](process-isolation.md#windows-appcontainer) for what
+the container denies, the relay, the lifecycle and the limits, all measured
+on Windows Server 2025.
+
+The relay does not listen on `127.0.0.1`: ports are one namespace for the
+whole machine, and the host's own service holds `127.0.0.1:N`. It listens
+on an address of the instance's own in `127.0.0.0/8`.
+
+- Clients in the instance must connect to `$HULL_LOOPBACK_ADDR:N`; the
+  variable is set for every process instance, the run's and each exec's.
+- `hull inspect` prints the address as `loopbackAddr`. brig builds the
+  instance's URLs from that field, which says `127.0.0.1` on macOS.
+- A host service bound to a wildcard address, `0.0.0.0:N` or `[::]:N`,
+  cannot be relayed: it holds `N` on every loopback address. Bind it to
+  `127.0.0.1:N`.
+
+The instance's first process is hull's init, unless `--init none` runs the
+command as the first process. The init starts the command in the same job
+and AppContainer (see [The init](process-isolation.md#the-init)). `--idle`
+runs the init with no command, ignoring the image's entrypoint and cmd, so
+the instance stays up for `hull exec` until it is stopped (see
+[Idle](process-isolation.md#idle)). With `--exec-host`, `--idle` grants and
+pins the `.exe` as a run that runs it does, and runs nothing: `hull run -d
+--isolation process --idle --exec-host C:\tools\tool.exe` names no image,
+and `hull exec INSTANCE C:\tools\tool.exe` runs it after checking its
+sha256.
+`--gateway-sock` joins a gateway as a proxy member. The proxy is reached through
+the relay, at the instance's loopback address, and `HTTP_PROXY` and the other
+proxy variables name it. The proxy applies the gateway's egress policy to each
+connection (see
+[network-egress.md](network-egress.md#process-instances-on-macos-and-windows)).
+
 ## What is not ported
 
 Each of these fails before anything is created or pulled, with the message
@@ -386,10 +429,6 @@ shown. This is the complete set of not-ported errors in the code.
   Windows yet`
 - `hull run --hypervisor <name>` for any name other than `hvi`: `hull run
   --hypervisor <name> is not ported to Windows yet`
-- `hull run --isolation process`, and the process instance flags
-  `--exec-host`, `--exec-host-dir`, `--init` and `--idle`: `hull run
-  --isolation process is not ported to Windows yet` and `hull run --<flag> is
-  not ported to Windows yet`
 - A local bundle directory as the image: `hull run with a local bundle
   directory (<path>) is not ported to Windows yet`
 - An image that carries its own kernel: `hull run of an image that carries its

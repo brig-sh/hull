@@ -138,7 +138,7 @@ also joins a socket of the user it runs for.
 
 `--gateway-sock` and `--gateway-cidr` must be given together, and
 `--gateway-sock` with `--net none` is rejected. A process instance on macOS
-is the exception: it joins as a proxy member with `--gateway-sock`
+or Windows is the exception: it joins as a proxy member with `--gateway-sock`
 alone, under `--net none`, and refuses `--gateway-cidr`. See
 [process-isolation.md](process-isolation.md#network).
 
@@ -155,7 +155,7 @@ is noticed:
 | `vz` | hull connects to the control socket, makes a datagram socketpair, hands one end to the gateway, and passes the local end to `vz-runner` as `--net-fd 3` with the control connection as fd 4 | closing the control connection removes the member, so the lifecycle is explicit |
 | `qemu`, `hvi` | connect to `<control-socket>.qemu`, a stream socket speaking length-prefixed Ethernet frames | tracked only by whether the connection is open, so a wedged process keeps a dead member in the switch |
 | Linux process instance (`--isolation process`) | the create hook makes a tap in the container's network namespace and passes the tap's descriptor to the gateway over the control socket | tracked by the tap: the member ends when a read on the tap fails, which happens when the device or its namespace goes |
-| macOS process instance (`--isolation process`) | hull's init sends `P` and the instance's name on the control socket; the gateway listens on `127.0.0.1` and replies with the proxy's address | tracked by the connection: the member ends when the holder closes it or exits |
+| macOS and Windows process instance (`--isolation process`) | the connection's holder sends `P` and the instance's name on the control socket (hull's init on macOS, hull itself on a foreground Windows run, `hull __process-host` on a detached one); the gateway listens on `127.0.0.1` and replies with the proxy's address | tracked by the connection: the member ends when the holder closes it or exits |
 
 The `.qemu` socket is derived from `--socket` by appending the suffix. Despite
 the name it carries **both** QEMU and `hvi` members.
@@ -264,8 +264,8 @@ curl --unix-socket "$gw.api" http://gw/members
 `transport` is how the guest joined: `vfkit` for vz, which hands over a
 datagram socket on the control socket, `qemu` for hvi and qemu, which
 connect to the QEMU socket, and `tap` for a Linux process instance, which
-hands over a tap device on the control socket, and `proxy` for a macOS
-process instance, which joins as a proxy member and is listed with its
+hands over a tap device on the control socket, and `proxy` for a macOS or
+Windows process instance, which joins as a proxy member and is listed with its
 `name` and `addr`. See
 [process-isolation.md](process-isolation.md#network). A gateway with no guests answers `[]`. A caller
 that shares one gateway between guests reads this to tell whether it can stop
