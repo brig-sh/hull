@@ -20,7 +20,9 @@ start a VM.
   `hull network-gateway`, `hull ps`, `hull pull`, `hull rm`, `hull rmi`,
   `hull run`, `hull stop` and `hull version` so far;
   see
-  [Building on Linux](#building-on-linux).
+  [Building on Linux](#building-on-linux). A native Windows build runs,
+  lists, stops and removes microVMs, and runs commands in them; see
+  [Building on Windows](#building-on-windows) and [hull on Windows](windows.md).
 - **Go** 1.26.11 or later, the version `go.mod` declares.
 - **Xcode command line tools**, which supply Swift. `vz-runner` declares
   `swift-tools-version:5.9` and a macOS 14 deployment target.
@@ -920,6 +922,159 @@ process instance to a gateway. Without that the run fails with an error that
 says so. The tap's descriptor, which the gateway holds, is opened in the
 host's namespace, so it does not keep the container's namespace alive once
 the container is gone.
+
+### Building on Windows
+
+A native Windows port is in place. On Windows hull has the macOS shape: it
+keeps its own store and boots each instance on `hvi` and the Windows
+Hypervisor Platform, with no containerd. What runs, what it needs and what
+fails by name are in [hull on Windows](windows.md). Only windows/amd64 is
+built, by `make windows`, which writes `dist/hull_windows_amd64.exe`:
+
+```bash
+GOOS=windows GOARCH=amd64 go build -o dist/hull.exe ./cmd/hull
+```
+
+- The store is `%LOCALAPPDATA%\hull\store` unless `--store-dir` names
+  another. There is no volume to mount: the image layers are never unpacked
+  onto NTFS. A store hull creates gets a protected access list that grants
+  the user, SYSTEM and Administrators and nobody else, and inherits to
+  everything under it. An existing store that grants Everyone, Users or
+  Authenticated Users gets a warning at start, and is used as it is.
+- Image directories are `images\sha256-<hex>`, since a `:` is not legal in
+  an NTFS name; macOS and Linux keep `sha256:<hex>`. The store lock is
+  `LockFileEx` on `.lock`. A pull's staging directory is locked by an
+  exclusive directory handle that dies with the process and does not stop
+  the directory from being renamed. Renames of state files, images and boot
+  assets retry for about five seconds while another program has a file below
+  them open, and say which path when they give up.
+- `hull version` and `hull assets` work. The boot assets are the
+  `linux-amd64` bundle, `ghcr.io/brig-sh/boot-assets:<version>-linux-amd64`. There is
+  no Windows bundle, and the guest is Linux on every host.
+- `hull ps`, `hull images`, `hull inspect` and `hull logs` read the store.
+- `hull pull` defaults to `linux/amd64`. It downloads each layer blob with
+  its digest checked, merges the layers (whiteouts, opaque directories,
+  hard links, ownership and modes) and writes one read-only ext4 image,
+  `rootfs.ext4`, in pure Go through hcsshim's tar2ext4. Nothing is unpacked
+  onto NTFS. An image directory holds `rootfs.ext4`, `image.json`,
+  `oci-config.json`, a `rootfs-ext4` record (size and entry count, which
+  `hull pull` checks on a later pull together with the ext4 superblock) and
+  `guestfiles\etc\{passwd,group,hosts}`, copied from the merged tree so a
+  named `USER` resolves without a rootfs on the host. The layer blobs are
+  deleted once the image is written. A pull stopped part way leaves a
+  `.tmp-<pid>` directory that the next pull sweeps and that `hull images`
+  does not list. `hull images` and `hull rmi` work on these images.
+- `hull run` boots the image's `rootfs.ext4` as a read-only virtio-blk disk
+  (`disk0`) and a per-instance writable ext4, `rootfs-upper.ext4` (16 GiB,
+  sparse, written in pure Go), as `disk1`. The boot initrd of the published
+  bundle mounts them as an overlay root. hull builds the hvi command line
+  itself, in `internal/hvicmd`, since `internal/hypervisors` builds the
+  macOS monitors only; `hull inspect` shows it. The kernel command line is
+  `panic=-1 console=ttyS0 tsc_early_khz=<khz> rdinit=/init`. A guest
+  kernel on WHP cannot find its TSC frequency yet, so hull reads it with
+  `WHvGetCapability(ProcessorClockFrequency)`, the value hvi prints at start
+  as `TSC <n> kHz`. `HULL_TSC_KHZ` overrides it. hvi is `HULL_HVI`, else
+  `hvi.exe` beside `hull.exe`, else on `PATH`, and is started with its
+  lockdown on, as hvi does by default.
+  The command goes after `--`, as on macOS: `hull run alpine -- /bin/sh -c
+  "echo hi"`. Several instances can run on one image, and an image with a
+  running instance cannot be removed: `hull rmi` names the instances.
+- hvi is started with `CreateProcess`, suspended, put in a Job Object, and
+  then resumed. The job is `Global\hull-<16 hex of the store root>-<id>`. A
+  foreground run's job kills hvi when hull's last handle to it closes, so
+  killing a foreground `hull run` ends its VM. A detached run (`-d`) starts
+  hvi with `CREATE_NO_WINDOW`, in a process group of its own, outside the
+  job of the login session when the system lets it, and hands hvi one
+  handle to the job, which keeps the name open after `hull run -d` has
+  exited. `hull ps`, `hull stop` and `hull rm` identify the process by
+  image name `hvi.exe`, the full image path recorded in the command line,
+  and a creation time not later than the record's start time plus five
+  seconds. `hull stop` and `hull rm --force` end hvi with `TerminateProcess`
+  after that check.
+- `hull stop` goes through three stages inside its `--timeout` budget. First
+  the guest agent: an agent session runs `/run/urunc/urunit 15` with
+  `URUNIT_MODE=signal`, urunc's own route to the guest's PID 1, which the
+  guest init stages under `/run` and which needs nothing from the image.
+  The guest stops its application (a command that traps TERM sees it) and
+  powers off, and hvi exits by itself. If the session fails, because the
+  agent is not up yet, the socket is stale, or the guest's `/run` is covered
+  by a share, hull warns and sends CTRL_BREAK to hvi's console from a
+  short-lived helper (`hull.exe __ctrl-event <pid>`). hvi then ends the VM
+  at once, printing `guest stopped: Requested`; the guest is not told and
+  its ext4 is not unmounted. The last stage is `TerminateProcess`. A stop
+  channel in hvi that powers the guest off is owed; it replaces the first
+  two stages (`cmd/hull/agentstop_windows.go`). A foreground hvi does not
+  receive the console event, so it ends in the last stage. The exit code of
+  the guest command is not carried to hvi's exit code, so `hull run`
+  returns 0 whenever the guest powers off.
+- `hull exec [-t] [--cwd] [--user] [--env] <id> -- <command>` talks to the
+  guest agent through hvi's `--agent-sock`. The command goes after `--`, as
+  on macOS and Linux, or its own flags are read as hull's. The guest
+  command's exit code is hull's. With `-t` hull puts the console in raw
+  mode (line input, echo and processed input off, virtual terminal input
+  on), so Ctrl-C and Ctrl-Z reach the guest as bytes, sets virtual terminal
+  processing on output, sizes the guest's terminal from the console window,
+  follows a resize by polling every 250 ms, and restores the console modes
+  on every way out. Console input is read with `ReadConsoleW` and converted
+  to UTF-8 by hull, because Go's own console read takes a leading Ctrl-Z for
+  the end of the file. Without a console, stdin is read as a file or pipe.
+  Ctrl-C and SIGTERM to a session without a raw console are forwarded to the
+  guest as signals 2 and 15. The agent socket is only there once hvi serves
+  it; an hvi without `--agent-sock` support leaves `hull exec` with `cannot
+  reach guest agent`.
+- A foreground run keeps hull's console modes while hvi runs: output gets
+  virtual terminal processing and input is made raw with processed input
+  left on. They are restored afterwards. On the hvi this was run with
+  (`hvi 0.0.0+gf2b1bff`) typed input behaves the same without this, since
+  hvi sets the input modes itself and restores them; hull's own handling is
+  kept for an hvi that does not, and for one that is ended before it can
+  restore them.
+- `hull network-gateway` serves the same switch as on macOS and Linux. On
+  Windows the control socket (`--socket`) is claimed, and a connection to it
+  is closed with a logged reason: a vz member passes a descriptor, which
+  AF_UNIX on Windows cannot carry. hvi joins the stream socket,
+  `<socket>.qemu`, with `--net-gateway`. A socket file outlives a killed
+  gateway; the next start recognises it as an AF_UNIX reparse point, finds
+  that nothing listens (`WSAECONNREFUSED`) and removes it, and refuses a path
+  that holds anything else. The HTTP API socket (`--api`) has no mode bits to
+  restrict, so it is bound only in a directory that is owner-only: a missing
+  directory is created with a protected access list for the user, SYSTEM and
+  Administrators, an existing one must already have such a list, and any
+  other is refused before anything is bound. The socket inherits the list
+  when it is created. Stop a gateway with Ctrl-C or Ctrl-Break in its
+  console. `--project` (compose supervision) is not ported.
+- `hull run --net shared --gateway-sock <sock> --gateway-cidr <cidr>` joins a
+  gateway under the rules of the macOS build: the two flags come together,
+  `--net none` with a gateway and `--net shared` without one are refused. It
+  probes `<sock>.qemu` first, passes `--net-gateway` and `--net-mac`, puts
+  the static `ip=` on the kernel command line and the gateway address in
+  `/urunc-resolv.conf`, records the address, and with `--wait-ip` checks
+  through the API socket's `/leases` that the guest kept it. `GET /members`
+  lists the transport and join time of each guest, not its MAC.
+- `--shared-dir <host>:<guest>[:ro|rw]` shares a directory over virtio-fs as
+  `--fs tag=share<N>,path=<abs>[,readonly=on]`, owned by the image's user
+  when that is not root, and mounts it from `/urunc-mounts`. The host path is
+  a drive path (`C:\work`, `C:/work`), a UNC path, `~` or relative. A `:`
+  after one drive letter is the drive's. The guest path starts at the last
+  other `:` that is followed by `/`, so `C:/work` alone has no guest path
+  and is an error, and a relative directory with a one-letter name is
+  written `.\a`, since `a:/w` reads as drive `a`. A host path with another
+  `:` or with a `,` is refused, as hvi splits `--fs` on commas with no escape.
+- A local bundle directory, an image that carries its own kernel and
+  `--no-boot-assets` are refused by name. Its macOS flags that mean nothing
+  on Windows (`--shared-dir-fd`, `--gui`, `--gui-title`, `--rosetta`,
+  `--qemu-path`, `--rootfs-type`) and a `--hypervisor` other than `hvi` are
+  refused by name too.
+- `hull compose`, `hull checkpoint`, `hull restore`,
+  `hull prune`, `hull store` and `hull telemetry`, and the `--unattended`
+  and `--dnt` flags, fail with `<name> is not ported to Windows yet`.
+  Telemetry is not built into the Windows binary.
+
+Of `cmd/hull`, the files shared by macOS and Windows carry
+`//go:build darwin || windows`, and what differs sits in `_darwin.go` and
+`_windows.go` files. A guest path goes through package `path` and a host
+path through `path/filepath` in every file Windows builds, since on Windows
+`filepath.Clean("/")` is a backslash.
 
 ## Sibling discovery, and what it means for PATH
 

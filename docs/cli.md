@@ -27,6 +27,9 @@ for the one build that reports `dev`.
 
 ## Commands
 
+On Windows the set is smaller, and every command that is not ported names
+itself when run. See [hull on Windows](windows.md#what-is-not-ported).
+
 There are nineteen top-level commands. On macOS, `network-gateway` is the only
 hidden one: it does not appear in `hull --help`, but it runs and prints its own
 help when named. On Linux, `internal` is hidden in the same way: it holds the

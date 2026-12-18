@@ -357,6 +357,56 @@ jobs:
         if: failure()
         run: cat "$RUNNER_TEMP/containerd/containerd.log" || true
 
+  windows-cross:
+    name: windows (cross-build, vet, lint)
+    # The native Windows port is built, vetted and linted for windows/amd64 on
+    # a Linux runner, so a diff that breaks the Windows build fails here with
+    # no Windows runner involved. The lint covers the Windows files and their
+    # tests, as the lint job does for Linux.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build the Windows CLI
+        run: make windows
+
+      - name: Vet (windows/amd64)
+        env:
+          GOOS: windows
+          GOARCH: amd64
+        run: go vet ./...
+
+      - name: golangci-lint (windows)
+        uses: golangci/golangci-lint-action@4afd733a84b1f43292c63897423277bb7f4313a9 # v8
+        env:
+          GOOS: windows
+          GOARCH: amd64
+        with:
+          version: v2.12.2
+
+  windows-unit:
+    name: unit tests (windows, no VM)
+    # Hosted Windows runners are not assumed to offer the Windows Hypervisor
+    # Platform, so this job runs the packages that have Windows tests without
+    # booting a guest. The tests that need a console or the platform skip
+    # themselves there. Boots run on a rig with WHP, by hand, through
+    # test/windows-e2e.ps1.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+
+      - name: Unit tests
+        shell: pwsh
+        run: go test -count=1 ./cmd/hull ./internal/bootassets ./internal/ext4img ./internal/hvicmd ./internal/netgw ./pkg/ociclient ./pkg/store
+
   build:
     name: build (go + swift, ad-hoc signed)
     # Fork pull requests run on a GitHub-hosted macOS runner; pushes and

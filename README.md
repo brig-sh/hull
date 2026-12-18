@@ -189,6 +189,7 @@ Start at [docs/README.md](docs/README.md). By task:
 | Install a release, or check its signature | [install.md](docs/install.md) |
 | Boot a plain container image | [running.md](docs/running.md) |
 | Choose a backend | [backends.md](docs/backends.md) |
+| Run hull on Windows (native, on WHP) | [windows.md](docs/windows.md) |
 | Understand what persists, and share host directories | [storage.md](docs/storage.md) |
 | Give a guest a network | [networking.md](docs/networking.md) |
 | Restrict what a guest can reach | [network-egress.md](docs/network-egress.md) |

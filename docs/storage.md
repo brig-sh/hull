@@ -5,6 +5,10 @@ is the page that tells you where bytes land and how long they live.
 
 ## The store
 
+On Windows the store is `%LOCALAPPDATA%\hull\store`. No layer is unpacked
+onto NTFS: each image is a read-only `rootfs.ext4`, and each instance has its
+own sparse writable upper. See [hull on Windows](windows.md#how-images-are-stored).
+
 Everything durable lives under one directory. `--store-dir` names it, and it
 defaults to `~/.hull/store`.
 

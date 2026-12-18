@@ -8,6 +8,10 @@ difference between backends is larger here than anywhere else in hull.
 - **The user-mode gateway**, with `--gateway-sock`. One process serves every
   backend the same way. This is the portable option.
 
+On Windows the gateway serves a stream socket that hvi joins, and an API
+socket that is bound only in an owner-only directory. See
+[hull on Windows](windows.md#networking).
+
 For restricting what a guest may reach, see
 [network-egress.md](network-egress.md). This page is about getting a guest
 connected at all.

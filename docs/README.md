@@ -26,6 +26,7 @@ have never run hull.
 | [checkpoint-restore.md](checkpoint-restore.md) | Saving a running VM and resuming it later |
 | [images.md](images.md) | Pull policy, digests, platforms, annotations, boot assets, private registries |
 | [troubleshooting.md](troubleshooting.md) | Errors you are likely to hit, and what each one means |
+| [windows.md](windows.md) | hull on Windows: what runs, where state lives, the Windows-only flags and what is not ported |
 
 ## Reference
 

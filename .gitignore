@@ -15,6 +15,9 @@ go.work.sum
 /hull
 /vz-runner
 /hvi
+# The same, from a `go build` run in cmd/hull, for every host.
+/cmd/hull/hull
+/cmd/hull/hull.exe
 # ...but /vz-runner is also the name of the Swift package DIRECTORY, and the
 # rule above matches both. Un-ignore the directory, or every new source file
 # under it is silently untracked -- already-tracked ones keep working, which is

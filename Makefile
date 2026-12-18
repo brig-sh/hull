@@ -132,6 +132,14 @@ linux:
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(LINUX_ARCH) $(GO) build -ldflags "$(LDFLAGS)" \
 		-o $(HULL_BIN)_linux_$(LINUX_ARCH) $(CURDIR)/cmd/hull
 
+## windows Build the native hull CLI for Windows (amd64). It needs hvi.exe
+##         beside it, or HULL_HVI, at run time; it is not signed.
+.PHONY: windows
+windows:
+	mkdir -p $(BUILD_DIR)
+	GOOS=windows GOARCH=amd64 $(GO) build -ldflags "$(LDFLAGS)" \
+		-o $(BUILD_DIR)/hull_windows_amd64.exe $(CURDIR)/cmd/hull
+
 ## vz_runner Build the Swift Virtualization.framework runner.
 .PHONY: vz_runner
 vz_runner:
