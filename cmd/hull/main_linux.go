@@ -24,6 +24,7 @@ import (
 
 	"github.com/brig-sh/hull/internal/buildinfo"
 	"github.com/brig-sh/hull/internal/containerd"
+	"github.com/brig-sh/hull/internal/procinit"
 	"github.com/containerd/containerd/v2/client"
 	"github.com/sirupsen/logrus"
 	"github.com/urfave/cli/v3"
@@ -39,6 +40,11 @@ var (
 )
 
 func main() {
+	// hull's init starts here, before the CLI, the store or telemetry does;
+	// see internal/procinit.
+	if len(os.Args) > 1 && os.Args[1] == procinit.CommandName {
+		os.Exit(procinit.Main(os.Args[2:]))
+	}
 	err := newApp().Run(context.Background(), os.Args)
 	var code exitCode
 	if errors.As(err, &code) {

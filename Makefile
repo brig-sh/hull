@@ -123,11 +123,13 @@ urunc_macos:
 	GOOS=darwin GOARCH=$(ARCH) $(GO) build -ldflags "$(LDFLAGS)" \
 		-o $(HULL_BIN)_$(ARCH) $(CURDIR)/cmd/hull
 
+# The process init is this binary, bind-mounted into images of any userland.
+# It must be static, so CGO is off.
 ## linux Build the hull CLI for Linux. No runners, no signing.
 .PHONY: linux
 linux:
 	mkdir -p $(BUILD_DIR)
-	GOOS=linux GOARCH=$(LINUX_ARCH) $(GO) build -ldflags "$(LDFLAGS)" \
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(LINUX_ARCH) $(GO) build -ldflags "$(LDFLAGS)" \
 		-o $(HULL_BIN)_linux_$(LINUX_ARCH) $(CURDIR)/cmd/hull
 
 ## vz_runner Build the Swift Virtualization.framework runner.

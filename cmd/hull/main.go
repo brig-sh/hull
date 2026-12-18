@@ -27,6 +27,7 @@ import (
 	"syscall"
 
 	"github.com/brig-sh/hull/internal/buildinfo"
+	"github.com/brig-sh/hull/internal/procinit"
 	"github.com/brig-sh/hull/pkg/store"
 	"github.com/sirupsen/logrus"
 	"github.com/urfave/cli/v3"
@@ -41,6 +42,11 @@ var (
 )
 
 func main() {
+	// hull's init starts here, before the CLI, the store or telemetry does;
+	// see internal/procinit.
+	if len(os.Args) > 1 && os.Args[1] == procinit.CommandName {
+		os.Exit(procinit.Main(os.Args[2:]))
+	}
 	defer func() {
 		if r := recover(); r != nil {
 			handlePanic(r, debug.Stack())
