@@ -53,8 +53,9 @@ func listInstances(ctx context.Context, cmd *cli.Command) error {
 // instanceRecord turns a container into the record the macOS store keeps,
 // so ps and inspect print the same fields with the same meaning. StartTime
 // is when the container was created. The image digest, backend, log file,
-// network and gateway socket come from the labels hull run sets, so a
-// container another client created has none of them.
+// network, gateway socket and isolation come from the labels hull run sets,
+// so a container another client created has none of them, and reads as a
+// microVM.
 //
 // containerd's client returns every timestamp in UTC, and macOS records them
 // in local time. They are converted to local time here, or the ps table,
@@ -81,6 +82,15 @@ func instanceRecord(inst containerd.Instance) *store.InstanceState {
 		Network:       inst.Labels[containerd.LabelNetwork],
 		GatewaySocket: inst.Labels[containerd.LabelGatewaySocket],
 		IP:            gatewayGuestIP(inst),
+		// As the label holds it: ps prints an isolation it does not know
+		// as it is, and the commands that act on one refuse it.
+		Isolation:        inst.Labels[containerd.LabelIsolation],
+		Init:             inst.Labels[containerd.LabelInit],
+		Idle:             inst.Labels[containerd.LabelIdle] == "true",
+		Userns:           inst.Labels[containerd.LabelUserns],
+		UsernsFallback:   inst.Labels[containerd.LabelUsernsReason],
+		HostBinary:       inst.Labels[containerd.LabelExecHost],
+		HostBinaryDigest: inst.Labels[containerd.LabelExecHostDigest],
 	}
 	if inst.Err != nil {
 		rec.Status = store.StatusUnreadable

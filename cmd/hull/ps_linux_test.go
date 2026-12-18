@@ -37,6 +37,7 @@ import (
 
 	"github.com/brig-sh/hull/internal/containerd"
 	"github.com/brig-sh/hull/internal/containerd/containerdtest"
+	"github.com/brig-sh/hull/internal/isolation"
 	"github.com/brig-sh/hull/pkg/store"
 )
 
@@ -792,6 +793,49 @@ func TestGatewayInstanceShowsItsAddress(t *testing.T) {
 		hasIP := slices.Contains(fields, "10.87.0.10")
 		if hasIP != (fields[0] == "gw") {
 			t.Errorf("ps row %q: shows the gateway address %v, want %v", line, hasIP, fields[0] == "gw")
+		}
+	}
+}
+
+// The ISOLATION column comes last, from the container's isolation label: a
+// process instance shows process, a container with no label microvm, a
+// label this hull does not know as it is, and an unreadable row "-". ps
+// refuses none of them.
+func TestPsLinuxIsolationColumn(t *testing.T) {
+	created := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	running := &containerd.Task{Status: client.Running, Pid: 42}
+	records := []*store.InstanceState{
+		instanceRecord(containerd.Instance{ID: "proc", CreatedAt: created, Task: running,
+			Labels: map[string]string{containerd.LabelIsolation: isolation.Process}}),
+		instanceRecord(containerd.Instance{ID: "vm", CreatedAt: created, Task: running}),
+		instanceRecord(containerd.Instance{ID: "newer", CreatedAt: created,
+			Labels: map[string]string{containerd.LabelIsolation: "appcontainer"}}),
+		instanceRecord(containerd.Instance{ID: "lost", CreatedAt: created,
+			Labels: map[string]string{containerd.LabelIsolation: isolation.Process},
+			Err:    errors.New("shim does not answer")}),
+	}
+	if records[0].Isolation != isolation.Process {
+		t.Errorf("record isolation = %q, want %q from the label", records[0].Isolation, isolation.Process)
+	}
+	var out bytes.Buffer
+	err := writeInstanceTable(&out, records)
+	if err != nil {
+		t.Fatal(err)
+	}
+	table := out.String()
+	header := strings.Fields(strings.SplitN(table, "\n", 2)[0])
+	if len(header) == 0 || header[len(header)-1] != "ISOLATION" {
+		t.Fatalf("ps header = %q, want it to end in ISOLATION", header)
+	}
+	for id, want := range map[string]string{
+		"proc":  isolation.Process,
+		"vm":    isolation.MicroVM,
+		"newer": "appcontainer",
+		"lost":  "-",
+	} {
+		row := psRow(table, id)
+		if len(row) == 0 || row[len(row)-1] != want {
+			t.Errorf("ps row for %s = %q, want ISOLATION %s", id, row, want)
 		}
 	}
 }

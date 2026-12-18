@@ -180,6 +180,36 @@ func checkBooted(ctx context.Context, task startedTask, monitor string, gateway 
 	}
 }
 
+// checkProcessStarted waits, for bootTimeout at most, for containerd to
+// report the task of a process instance running or stopped. runc runs the
+// image's own process, so there is no monitor to look for and no command
+// line to record: it returns no arguments, and hull inspect shows none. A
+// task that has already ended passes too, as an image whose command exits
+// at once is a run that worked; hull ps reports its exit.
+func checkProcessStarted(ctx context.Context, task startedTask) ([]string, error) {
+	deadline := time.Now().Add(bootTimeout)
+	for {
+		status, err := task.Status(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("ask containerd about the task's process %d: %w. The instance is removed",
+				task.Pid(), err)
+		}
+		switch status.Status {
+		case client.Running, client.Stopped:
+			return nil, nil
+		}
+		if time.Now().After(deadline) {
+			return nil, fmt.Errorf("containerd did not report the task running within %s, but %s. "+
+				"The instance is removed", bootTimeout, status.Status)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
 // isMonitor reports whether name, the base name of a program, is binary,
 // as monitorBinaries names it.
 func isMonitor(name, binary string) bool {

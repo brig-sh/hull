@@ -21,11 +21,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"github.com/urfave/cli/v3"
+	"golang.org/x/sys/unix"
 
 	"github.com/brig-sh/hull/internal/cni"
 	"github.com/brig-sh/hull/internal/containerd"
@@ -38,6 +41,53 @@ var (
 	pinNetns    = cni.PinNetns
 	netnsPinned = cni.Pinned
 )
+
+// tapName is the interface a process instance on the gateway gets in its
+// network namespace.
+const tapName = "eth0"
+
+// createTap, deleteLink and gatewayJoin are what the hook does to join a
+// process instance to the gateway and to leave it. Variables, so tests run
+// by a user without CAP_NET_ADMIN, and with no gateway, can stand in for
+// them.
+var (
+	createTap   = createTapWithMAC
+	deleteLink  = cni.DeleteLink
+	gatewayJoin = joinGatewayTap
+)
+
+// createTapWithMAC creates the tap as cni.CreateTap does and returns its
+// descriptor with its hardware address.
+func createTapWithMAC(netns, name string, addr netip.Prefix, gw netip.Addr) (*os.File, string, error) {
+	tap, err := cni.CreateTap(netns, name, addr, gw)
+	if err != nil {
+		return nil, "", err
+	}
+	mac, err := cni.TapHardwareAddr(tap)
+	if err != nil {
+		_ = tap.Close()
+		return nil, "", errors.Join(err, cni.DeleteLink(netns, name))
+	}
+	return tap, mac.String(), nil
+}
+
+// joinGatewayTap hands tap's descriptor to the gateway whose control socket
+// is control, as vz-runner hands it a datagram socket: one byte, with the
+// descriptor in SCM_RIGHTS. The gateway serves the tap until a read on it
+// fails, so the connection closes as soon as the descriptor is sent, and
+// the caller closes its own copy: the one in flight is the gateway's.
+func joinGatewayTap(control string, tap *os.File) error {
+	conn, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: control, Net: "unix"})
+	if err != nil {
+		return fmt.Errorf("reach the network gateway at %s: %w", control, err)
+	}
+	defer func() { _ = conn.Close() }()
+	_, _, err = conn.WriteMsgUnix([]byte{0}, unix.UnixRights(int(tap.Fd())), nil)
+	if err != nil {
+		return fmt.Errorf("hand the tap to the network gateway at %s: %w", control, err)
+	}
+	return nil
+}
 
 // hookCacheDir is where the hook has libcni keep its results: "" for
 // libcni's own. A variable, so tests run by a user who cannot write
@@ -55,7 +105,8 @@ func internalCommand() *cli.Command {
 }
 
 // ociHookCommand is the OCI hook runNetwork puts in an attached instance's
-// spec. The runtime runs it with the container's state on stdin: at
+// spec, and processGatewayNetwork in a process instance's on the gateway,
+// with --gateway-sock. The runtime runs it with the container's state on stdin: at
 // createRuntime, to attach the instance's network namespace to the
 // network, and at postStop, to detach it. hull rm runs it as detach, for a
 // postStop the runtime never ran or one whose detach failed; see
@@ -74,6 +125,9 @@ func ociHookCommand() *cli.Command {
 			&cli.StringFlag{Name: "cni-netconfpath", Usage: "CNI network configuration directory"},
 			&cli.StringFlag{Name: "dir", Usage: "the instance's network directory"},
 			&cli.StringFlag{Name: "rootlesskit-state-dir", Usage: "state directory of a rootless daemon's rootlesskit"},
+			&cli.StringFlag{Name: "gateway-sock", Usage: "join the network gateway at this control socket through a tap, in place of CNI"},
+			&cli.StringFlag{Name: "gateway-cidr", Usage: "with --gateway-sock: the tap's address and prefix"},
+			&cli.StringFlag{Name: "gateway-ip", Usage: "with --gateway-sock: the gateway's address, the tap's default route"},
 		},
 		Action: func(ctx context.Context, cmd *cli.Command) error {
 			err := runOCIHook(ctx, cmd)
@@ -111,6 +165,9 @@ func runOCIHook(ctx context.Context, cmd *cli.Command) error {
 	err = json.NewDecoder(cmd.Root().Reader).Decode(&state)
 	if err != nil {
 		return fmt.Errorf("read the container state: %w", err)
+	}
+	if cmd.String("gateway-sock") != "" {
+		return runTapHook(cmd, state)
 	}
 	cfg := cni.Config{
 		PluginDirs: cmd.StringSlice("cni-path"),
@@ -175,6 +232,94 @@ func runOCIHook(ctx context.Context, cmd *cli.Command) error {
 	default:
 		return fmt.Errorf("unknown hook %q, expected createRuntime, postStop or detach", event)
 	}
+}
+
+// runTapHook is the hook of a process instance on the gateway, whose
+// network is a tap in its namespace that the gateway holds the other end
+// of. At createRuntime it pins the namespace, creates the tap there with
+// the static address and the gateway as its default route, and hands the
+// tap to the gateway. At postStop and detach it deletes the tap, which fails
+// the gateway's reads on it, so the gateway forgets the member, and releases
+// the pin. No CNI network takes part, and nothing is left running: the
+// gateway holds the tap's only descriptor, and that descriptor does not hold
+// the namespace, so a delete that fails still ends with the tap gone.
+func runTapHook(cmd *cli.Command, state specs.State) error {
+	dir := cmd.String("dir")
+	result := filepath.Join(dir, networkResultFile)
+	pin := filepath.Join(dir, containerd.NetnsPinFile)
+	pending := filepath.Join(dir, detachPendingFile)
+
+	event := cmd.Args().First()
+	switch event {
+	case "createRuntime":
+		if state.Pid <= 0 {
+			return errors.New("the container state names no process, so no network namespace to attach")
+		}
+		addr, err := netip.ParsePrefix(cmd.String("gateway-cidr"))
+		if err != nil {
+			return fmt.Errorf("--gateway-cidr: %w", err)
+		}
+		gw, err := netip.ParseAddr(cmd.String("gateway-ip"))
+		if err != nil {
+			return fmt.Errorf("--gateway-ip: %w", err)
+		}
+		err = pinNetns(fmt.Sprintf("/proc/%d/ns/net", state.Pid), pin)
+		if err != nil {
+			return err
+		}
+		err = joinTap(cmd.String("gateway-sock"), pin, result, addr, gw)
+		if err != nil {
+			return errors.Join(err, cni.UnpinNetns(pin))
+		}
+		return nil
+	case "postStop", "detach":
+		var err error
+		if netnsPinned(pin) {
+			err = deleteLink(pin, tapName)
+		}
+		// The pin goes whatever the delete did. The tap's descriptor, which
+		// the gateway holds, was opened in hull's namespace, not this one
+		// (see cni.CreateTap), so once the container's processes and the
+		// pin are gone nothing holds the namespace: the kernel deletes the
+		// tap with it, and the gateway's read on the tap fails.
+		uerr := cni.UnpinNetns(pin)
+		if uerr != nil {
+			// The pin stays for hull rm, which reads detachPendingFile as
+			// a detach still to run.
+			if event == "postStop" {
+				uerr = errors.Join(uerr, markDetachPending(pending, result))
+			}
+			return errors.Join(err, uerr)
+		}
+		for _, path := range []string{result, pending} {
+			rerr := os.Remove(path)
+			if rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+				err = errors.Join(err, rerr)
+			}
+		}
+		return err
+	default:
+		return fmt.Errorf("unknown hook %q, expected createRuntime, postStop or detach", event)
+	}
+}
+
+// joinTap creates the tap in the namespace pinned at pin, hands it to the
+// gateway at control and records the address at result. When any of it
+// fails, the tap is deleted, and the gateway forgets it if it had it.
+func joinTap(control, pin, result string, addr netip.Prefix, gw netip.Addr) error {
+	tap, mac, err := createTap(pin, tapName, addr, gw)
+	if err != nil {
+		return err
+	}
+	err = gatewayJoin(control, tap)
+	_ = tap.Close()
+	if err == nil {
+		err = writeResult(result, cni.Result{IP: addr.Addr().String(), MAC: mac, Gateway: gw.String()})
+	}
+	if err != nil {
+		return errors.Join(err, deleteLink(pin, tapName))
+	}
+	return nil
 }
 
 // markDetachPending leaves pending for hull rm, after a failed detach at

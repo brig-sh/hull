@@ -59,6 +59,10 @@ func execInstance(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 	defer func() { _ = c.Close() }()
+	err = checkKnownIsolation(ctx, c, instanceID)
+	if err != nil {
+		return err
+	}
 
 	// Guest output reaching a terminal goes through the filter, as on
 	// macOS; see guestTerminalWriter.

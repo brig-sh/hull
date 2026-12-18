@@ -114,6 +114,18 @@ func ExecInstance(ctx context.Context, c *client.Client, id string, cfg ExecConf
 	if err != nil {
 		return nil, err
 	}
+	labels, err := ctr.Labels(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("labels of container %s: %w", ctr.ID(), err)
+	}
+	err = checkExecUser(id, labels, proc)
+	if err != nil {
+		return nil, err
+	}
+	err = VerifyExecHost(id, labels)
+	if err != nil {
+		return nil, err
+	}
 	execID, err := newExecID()
 	if err != nil {
 		return nil, err
@@ -227,6 +239,23 @@ func execProcess(base *specs.Process, cfg ExecConfig) (*specs.Process, error) {
 	}
 	return &p, nil
 }
+
+// checkExecUser refuses an exec as root in instance id, a process instance
+// that binds host directories and has no user namespace of its own: there,
+// uid 0 is root on the host and could write the host's files through the
+// shares, which is why the instance itself does not run as root (see
+// processMounts). The instance's own user, and any other but root, may run.
+func checkExecUser(id string, labels map[string]string, proc *specs.Process) error {
+	if labels[LabelHostShares] != "true" || proc.User.UID != 0 {
+		return nil
+	}
+	return fmt.Errorf("instance %s: %w: it shares host directories and has no user namespace, so root in it is "+
+		"root on the host. Leave out --user to run as the instance's user, or name a uid other than 0",
+		id, ErrExecAsRoot)
+}
+
+// ErrExecAsRoot is the error checkExecUser wraps.
+var ErrExecAsRoot = errors.New("hull exec runs no command as root in this instance")
 
 // newExecID returns an ID for an exec process. The ID has to be unique only
 // among the task's processes.

@@ -26,6 +26,7 @@ import (
 	"github.com/urfave/cli/v3"
 
 	"github.com/brig-sh/hull/internal/containerd"
+	"github.com/brig-sh/hull/internal/isolation"
 	"github.com/brig-sh/hull/pkg/store"
 )
 
@@ -33,6 +34,11 @@ func inspectCommand() *cli.Command {
 	return &cli.Command{
 		Name:  "inspect",
 		Usage: "inspect instance details",
+		Flags: []cli.Flag{
+			// JSON is the only format inspect prints; the flag is taken so a
+			// caller that asks for it explicitly is not refused.
+			&cli.BoolFlag{Name: "json", Usage: "print JSON (the only format; accepted for scripts that ask for it)"},
+		},
 		Action: func(ctx context.Context, cmd *cli.Command) error {
 			return inspectInstance(ctx, cmd)
 		},
@@ -42,7 +48,9 @@ func inspectCommand() *cli.Command {
 // inspectInstance prints the record instanceRecord builds for one
 // container, in the JSON form macOS prints. The fields containerd has no
 // counterpart for, such as logFile, are empty. cmdLine is the monitor's
-// command line, which hull run records when it sees the monitor start.
+// command line, which hull run records when it sees the monitor start; a
+// process instance has none. isolation, boundary and source follow, as
+// newInspectRecord builds them.
 func inspectInstance(ctx context.Context, cmd *cli.Command) error {
 	args := cmd.Args()
 	if args.Len() == 0 {
@@ -72,21 +80,31 @@ func inspectInstance(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 	rec := instanceRecord(inst)
+	// An isolation this hull does not know is refused before anything else
+	// is read, not printed as a microVM.
+	out, err := newInspectRecord(rec)
+	if err != nil {
+		return err
+	}
 	namespace := containerd.ResolveNamespace(cmd.String("namespace"))
 	withNetworkAddress(rec, namespace)
-	// The path hull run computes for this name, not one a label names, as
-	// rm finds the log.
-	logFile, err := instanceLogPath(namespace, instanceID)
-	if err == nil {
-		rec.CmdLine, err = readCmdLine(cmdLineFileOf(logFile))
+	// A process instance runs no monitor, so run records no command line
+	// for it.
+	if out.Isolation == isolation.MicroVM {
+		// The path hull run computes for this name, not one a label names,
+		// as rm finds the log.
+		logFile, err := instanceLogPath(namespace, instanceID)
+		if err == nil {
+			rec.CmdLine, err = readCmdLine(cmdLineFileOf(logFile))
+		}
+		if err != nil {
+			_, _ = fmt.Fprintf(cmd.ErrWriter, "warning: cannot read the command line of %s: %v\n", instanceID, err)
+		}
+		if rec.MAC == "" && rec.Network == gatewayMode {
+			rec.MAC = flagValue(rec.CmdLine, "--net-mac")
+		}
 	}
-	if err != nil {
-		_, _ = fmt.Fprintf(cmd.ErrWriter, "warning: cannot read the command line of %s: %v\n", instanceID, err)
-	}
-	if rec.MAC == "" && rec.Network == gatewayMode {
-		rec.MAC = flagValue(rec.CmdLine, "--net-mac")
-	}
-	return printJSON(cmd.Writer, rec)
+	return printJSON(cmd.Writer, out)
 }
 
 // flagValue returns the value args give flag, as --flag value or

@@ -58,6 +58,10 @@ func removeInstance(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 	defer func() { _ = c.Close() }()
+	err = checkKnownIsolation(ctx, c, instanceID)
+	if err != nil {
+		return err
+	}
 
 	// The path hull run computes for this name, and not the one the
 	// container's log-file label names: any client of the namespace can set

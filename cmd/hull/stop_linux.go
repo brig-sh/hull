@@ -49,6 +49,10 @@ func stopInstance(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 	defer func() { _ = c.Close() }()
+	err = checkKnownIsolation(ctx, c, instanceID)
+	if err != nil {
+		return err
+	}
 
 	timeout := time.Duration(cmd.Int("timeout")) * time.Second
 	running, err := containerd.StopInstance(ctx, c, instanceID, timeout, forceKillGrace)

@@ -79,6 +79,50 @@ func TestRunRefusesBeforeDialling(t *testing.T) {
 		{[]string{"-d", "--net", "shared", "--gateway-sock", "/nonexistent/gw.sock", "--gateway-cidr", "10.87.0.10/24", "busybox"},
 			"no gateway listens for hvi at /nonexistent/gw.sock.qemu"},
 		{[]string{"-d"}, "image reference required"},
+		// A process instance runs under runc: the flags that choose or
+		// shape a boot are refused by name, and a microVM run refuses the
+		// flags that shape a process instance.
+		{[]string{"-d", "--isolation", "vm", "busybox"}, `--isolation "vm": want microvm or process`},
+		{[]string{"-d", "--exec-host", "/bin/true", "busybox"}, "--exec-host needs --isolation process"},
+		{[]string{"-d", "--isolation", "microvm", "--exec-host", "/bin/true", "busybox"},
+			"--exec-host needs --isolation process"},
+		{[]string{"-d", "--init", "hull", "busybox"}, "--init needs --isolation process"},
+		{[]string{"-d", "--init", "none", "busybox"}, "--init needs --isolation process"},
+		{[]string{"-d", "--userns", "off", "busybox"}, "--userns needs --isolation process"},
+		{[]string{"-d", "--idle", "busybox"}, "--idle needs --isolation process"},
+		{[]string{"-d", "--isolation", "process", "--idle", "busybox", "echo", "ran"},
+			"--idle runs no command, and the run gives one after the image: echo ran"},
+		{[]string{"-d", "--isolation", "process", "--idle", "--exec-host", "/bin/true", "busybox", "--", "-v"},
+			"--idle runs no command, and the run gives one after the image: -v"},
+		{[]string{"-d", "--isolation", "process", "--idle", "--init", "none", "busybox"},
+			"--idle needs hull's init"},
+		{[]string{"-d", "--isolation", "process", "--idle", "--init", "urunit", "busybox"},
+			"--init urunit does not run it"},
+		{[]string{"-d", "--exec-host-dir", "/opt/t", "busybox"}, "--exec-host-dir needs --isolation process"},
+		{[]string{"-d", "--isolation", "process", "--exec-host-dir", "/opt/t", "busybox"},
+			"--exec-host-dir needs --exec-host"},
+		{[]string{"-d", "--isolation", "process", "--init", "tini", "busybox"}, `invalid --init "tini"`},
+		{[]string{"-d", "--isolation", "process", "--userns", "maybe", "busybox"}, `invalid --userns "maybe"`},
+		{[]string{"-d", "--isolation", "process", "--exec-host", "/bin/true", "--exec-host-dir", "/bin", "busybox"},
+			"--exec-host-dir /bin: it is or is under /bin, a system directory"},
+		{[]string{"-d", "--isolation", "process", "--exec-host", "true", "busybox"},
+			"--exec-host true: give an absolute path"},
+		{[]string{"-d", "--isolation", "process", "--hypervisor", "hvi", "busybox"},
+			"--hypervisor hvi: a process instance runs under runc"},
+		{[]string{"-d", "--isolation", "process", "--no-boot-assets", "busybox"},
+			"--no-boot-assets: a process instance runs under runc"},
+		{[]string{"-d", "--isolation", "process", "--mem", "0", "busybox"},
+			"--mem 0: a process instance's cgroup limit must be above 0"},
+		{[]string{"-d", "--isolation", "process", "--mem", "-1", "busybox"},
+			"--mem -1: a process instance's cgroup limit must be above 0"},
+		{[]string{"-d", "--isolation", "process", "--cpus", "0", "busybox"},
+			"--cpus 0: a process instance's cgroup limit must be above 0"},
+		{[]string{"-d", "--isolation", "process", "--cpus", "-2", "busybox"},
+			"--cpus -2: a process instance's cgroup limit must be above 0"},
+		{[]string{"-d", "--isolation", "process", "--annotation", "com.urunc.unikernel.type=x", "busybox"},
+			"--annotation com.urunc.unikernel.type: a process instance runs under runc, which reads no urunc annotation"},
+		{[]string{"-d", "--isolation", "process", "--annotation", containerd.NetSocketAnnotation + "=/run/gw.sock.qemu", "busybox"},
+			"--annotation " + containerd.NetSocketAnnotation + ": a process instance runs under runc"},
 	} {
 		app := newApp()
 		app.Writer = &bytes.Buffer{}
@@ -168,6 +212,17 @@ func TestInstanceRecordReadsHullLabels(t *testing.T) {
 	if rec.Backend != "cloud-hypervisor" || rec.ImageDigest != "sha256:abc" || rec.LogFile != "/logs/vm.log" ||
 		rec.Network != "gateway" || rec.GatewaySocket != "/run/gw.sock" {
 		t.Errorf("record = %+v, want the backend, digest, log file, network and gateway socket from the labels", rec)
+	}
+	rec = instanceRecord(containerd.Instance{ID: "proc", Labels: map[string]string{
+		containerd.LabelInit:           "hull",
+		containerd.LabelUserns:         "off",
+		containerd.LabelUsernsReason:   "no 65536 subuid range for alice in /etc/subuid",
+		containerd.LabelExecHost:       "/opt/tool/tool",
+		containerd.LabelExecHostDigest: "sha256:def",
+	}})
+	if rec.Init != "hull" || rec.Userns != "off" || rec.UsernsFallback != "no 65536 subuid range for alice in /etc/subuid" ||
+		rec.HostBinary != "/opt/tool/tool" || rec.HostBinaryDigest != "sha256:def" {
+		t.Errorf("record = %+v, want the init, userns, fallback and exec-host from the labels", rec)
 	}
 }
 

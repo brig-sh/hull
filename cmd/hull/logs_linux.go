@@ -19,10 +19,8 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 
-	"github.com/containerd/errdefs"
 	"github.com/urfave/cli/v3"
 
 	"github.com/brig-sh/hull/internal/containerd"
@@ -44,19 +42,17 @@ func viewLogs(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 
-	// The daemon only says whether the instance exists. A follow lasts
-	// until hull rm deletes the log, and holds no connection meanwhile.
+	// The daemon only says whether the instance exists, and with which
+	// isolation. A follow lasts until hull rm deletes the log, and holds no
+	// connection meanwhile.
 	c, err := connectContainerd(ctx, cmd)
 	if err != nil {
 		return err
 	}
-	_, err = containerd.LoadNamed(ctx, c, instanceID)
+	// The errors already name the instance or its container.
+	err = checkKnownIsolation(ctx, c, instanceID)
 	_ = c.Close()
-	switch {
-	case errdefs.IsNotFound(err):
-		return fmt.Errorf("instance not found: %s", instanceID)
-	case err != nil:
-		// LoadNamed's errors already name the instance or its container.
+	if err != nil {
 		return err
 	}
 

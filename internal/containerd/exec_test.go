@@ -177,6 +177,65 @@ func TestExecInstanceRefusals(t *testing.T) {
 	}
 }
 
+// In a user namespace, root is a subordinate id on the host, so hull exec
+// runs as root in an instance with shares. An instance without one keeps
+// the refusal.
+func TestCheckExecUserUserns(t *testing.T) {
+	stubAppArmor(t, false, 0, nil)
+	cfg := sharesConfig(&Caller{})
+	cfg.Userns = stubUserns
+	plan, err := isolationPlan(cfg, planImage, planDigest, specs.User{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := &specs.Process{User: specs.User{UID: 0}}
+	err = checkExecUser("proc", plan.Labels, root)
+	if err != nil {
+		t.Errorf("root in a user namespace with shares: %v", err)
+	}
+	err = checkExecUser("proc", map[string]string{LabelUserns: "off", LabelHostShares: "true"}, root)
+	if !errors.Is(err, ErrExecAsRoot) {
+		t.Errorf("root without a user namespace, with shares: error = %v, want ErrExecAsRoot", err)
+	}
+}
+
+// An exec in an instance whose --exec-host binary changed since its run is
+// refused before anything starts.
+func TestExecInstanceExecHostChanged(t *testing.T) {
+	fifoBase := privateFIFODir(t)
+	c := instancesClient(t)
+	ctx := context.Background()
+	ctr, _ := containerdtest.StartTask(ctx, t, c, "vm", "sleep", "300")
+	bin := filepath.Join(t.TempDir(), "tool")
+	writeTool(t, bin, "#!/bin/sh\necho original\n")
+	resolved, digest, err := HostBinaryDigest(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = ctr.SetLabels(ctx, map[string]string{LabelExecHost: resolved, LabelExecHostDigest: digest})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, _, code := execAndWait(t, c, "vm", "", ExecConfig{Args: []string{"echo", "ran"}})
+	if code != 0 || stdout != "ran\n" {
+		t.Errorf("exec with the recorded binary: %q, exit %d; want ran", stdout, code)
+	}
+
+	writeTool(t, bin, "#!/bin/sh\necho swapped\n")
+	err = os.RemoveAll(fifoBase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = ExecInstance(ctx, c, "vm", ExecConfig{Args: []string{"true"}})
+	if !errors.Is(err, ErrExecHostChanged) {
+		t.Errorf("exec with a changed binary: error = %v, want ErrExecHostChanged", err)
+	}
+	_, err = os.Stat(fifoBase)
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a refused exec made a FIFO directory: %v", err)
+	}
+}
+
 // The process starts as the instance's and keeps what the config leaves
 // unset: the environment's other variables, the directory and the user.
 func TestExecProcessStartsFromTheInstance(t *testing.T) {

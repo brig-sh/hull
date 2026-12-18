@@ -207,6 +207,94 @@ func gatewayNetwork(netMode, controlSock, cidr, namespace, id string, annotation
 	}, nil
 }
 
+// processGatewayNetwork returns how a process instance's run joins the
+// user-mode network gateway whose control socket is controlSock, at the
+// address cidr names. No urunc takes part: the network hook, at
+// createRuntime, creates a tap in the container's network namespace with
+// that address and the subnet's first address, the gateway's, as its
+// default route, and hands the tap's descriptor to the gateway over the
+// control socket, as vz-runner hands it a VM's. The gateway is the
+// instance's resolver too. At postStop the hook deletes the tap, and the
+// gateway forgets the member.
+func processGatewayNetwork(netMode, controlSock, cidr, namespace, id string) (*containerd.Network, error) {
+	if controlSock == "" || cidr == "" {
+		return nil, errors.New("--gateway-sock and --gateway-cidr must be used together")
+	}
+	switch netMode {
+	case "shared":
+	case "none":
+		return nil, errors.New("--net none cannot be combined with --gateway-sock: one asks for no " +
+			"network device at all and the other attaches the instance to the gateway")
+	default:
+		return nil, fmt.Errorf("invalid --net %q, expected none or shared", netMode)
+	}
+	gateway, err := gatewayAddress(cidr)
+	if err != nil {
+		return nil, err
+	}
+	// The hook runs in the runtime's working directory, not hull's.
+	control, err := filepath.Abs(controlSock)
+	if err != nil {
+		return nil, err
+	}
+	err = checkGatewayControl(control)
+	if err != nil {
+		return nil, err
+	}
+	dir, err := instanceNetDir(namespace, id)
+	if err != nil {
+		return nil, err
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return nil, fmt.Errorf("find hull's executable for the network hook: %w", err)
+	}
+	args := []string{exe, "internal", "oci-hook",
+		"--dir", dir,
+		"--gateway-sock", control,
+		"--gateway-cidr", cidr,
+		"--gateway-ip", gateway,
+	}
+	// hull rm runs a detach the runtime never ran in rootlesskit's
+	// namespaces, which it finds through the state directory; see
+	// detachCommand.
+	stateDir := containerd.RootlessKitStateDir()
+	if stateDir != "" {
+		args = append(args, "--rootlesskit-state-dir", stateDir)
+	}
+	return &containerd.Network{
+		Mode:          gatewayMode,
+		GatewaySocket: control,
+		Hook: specs.Hook{
+			Path: exe,
+			Args: args,
+			Env:  []string{"PATH=" + hookPath(os.Getenv("PATH"))},
+		},
+		Dir:        dir,
+		ResolvConf: []byte("nameserver " + gateway + "\n"),
+	}, nil
+}
+
+// checkGatewayControl refuses a control socket, an absolute path, that no
+// gateway answers on, as checkGatewaySock refuses hvi's: a run would
+// otherwise fail only in its hook, after the image is pulled and the
+// container exists.
+func checkGatewayControl(sock string) error {
+	info, err := os.Lstat(sock)
+	if err != nil {
+		return fmt.Errorf("no gateway listens at %s: %w", sock, err)
+	}
+	if info.Mode().Type() != os.ModeSocket {
+		return fmt.Errorf("no gateway listens at %s: it is not a socket", sock)
+	}
+	conn, err := net.DialTimeout("unix", sock, 2*time.Second)
+	if err != nil {
+		return fmt.Errorf("no gateway listens at %s: %w", sock, err)
+	}
+	_ = conn.Close()
+	return nil
+}
+
 // gatewayMode is the network a gateway run records in its container's
 // LabelNetwork, which hull ps and hull inspect print. The --net mode,
 // shared, would name the CNI network the run does not join.

@@ -30,7 +30,6 @@ import (
 	"strings"
 
 	"github.com/containerd/containerd/v2/client"
-	"github.com/containerd/containerd/v2/contrib/seccomp"
 	"github.com/containerd/containerd/v2/core/containers"
 	"github.com/containerd/containerd/v2/core/images"
 	"github.com/containerd/containerd/v2/defaults"
@@ -43,6 +42,7 @@ import (
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 
 	"github.com/brig-sh/hull/internal/cni"
+	"github.com/brig-sh/hull/internal/isolation"
 )
 
 // Labels hull sets on the containers it creates, for inspect to report.
@@ -203,9 +203,14 @@ type RunConfig struct {
 	Env      []string
 	MemoryMB int
 	CPUs     int
-	// Annotations are set on the spec over the image's urunc annotations.
+	// Annotations are set on the spec: for a microVM over the image's
+	// urunc annotations, for a process instance alone.
 	Annotations map[string]string
 	Backend     string
+	// Isolation is the substrate the instance runs on: isolation.MicroVM,
+	// the default when empty, boots it under urunc; isolation.Process runs
+	// it under runc on the host kernel.
+	Isolation string
 	// LogFile is where the shim writes the guest's console. Its directory
 	// must exist.
 	LogFile string
@@ -220,8 +225,24 @@ type RunConfig struct {
 	// Network, when not nil, attaches the instance to a network. Without
 	// it, the instance has none.
 	Network *Network
-	// Mounts are added to the spec's, for urunc to take into the guest.
+	// Mounts are added to the spec's, for urunc to take into the guest, or
+	// for runc to bind into a process instance's container.
 	Mounts []specs.Mount
+	// Caller is who ran hull, as the daemon sees them. A process instance
+	// whose image names root or no user runs as Caller, and nil stands for
+	// root on a daemon that runs as root. A microVM ignores it.
+	Caller *Caller
+	// Init is the first process of a process instance. Nil keeps the
+	// command as PID 1 and refuses an empty command. A microVM ignores it.
+	Init *InitSpec
+	// Userns is the user namespace of a process instance. The zero value
+	// is none. A microVM ignores it.
+	Userns Userns
+	// ExecHost, when not nil, is a host binary a process instance runs
+	// inside its image: the command is its Path and Args, and the image's
+	// Entrypoint and Cmd are ignored. Its directory is bound read-only at
+	// the same path. A microVM ignores it.
+	ExecHost *ExecHost
 	// CheckStarted, when not nil, is called once the task has started. An
 	// error fails the run, which then removes the instance, as a start that
 	// fails does.
@@ -356,6 +377,20 @@ func CreateInstance(ctx context.Context, c *client.Client, image RunImage, cfg R
 	if !errdefs.IsNotFound(err) {
 		return err
 	}
+	// hull's init reports through a FIFO whether it could execute the
+	// command, which the run waits for once the task has started.
+	var status *initStatus
+	if cfg.Isolation == isolation.Process && cfg.Init != nil && cfg.Init.Mode == InitHull &&
+		cfg.Init.StatusDir != "" {
+		status, err = openInitStatus(cfg.Init.StatusDir)
+		if err != nil {
+			return fmt.Errorf("instance %s: make the status FIFO of hull's init: %w", cfg.Name, err)
+		}
+		defer status.close()
+		spec := *cfg.Init
+		spec.Status = status.path()
+		cfg.Init = &spec
+	}
 	ctr, err := newContainer(ctx, c, image, cfg)
 	if err != nil {
 		return err
@@ -441,6 +476,12 @@ func CreateInstance(ctx context.Context, c *client.Client, image RunImage, cfg R
 	if err != nil {
 		return fmt.Errorf("start %s: %w", cfg.Name, err)
 	}
+	if status != nil {
+		err = status.wait(ctx, task, initStatusTimeout)
+		if err != nil {
+			return fmt.Errorf("start %s: %w", cfg.Name, err)
+		}
+	}
 	if cfg.CheckStarted != nil {
 		exists := func(ctx context.Context) (bool, error) {
 			_, err := ctr.Info(ctx)
@@ -507,20 +548,26 @@ func checkStarted(ctx context.Context, cfg RunConfig, task client.Task,
 
 // newContainer creates the container CreateInstance starts.
 func newContainer(ctx context.Context, c *client.Client, image RunImage, cfg RunConfig) (client.Container, error) {
-	annotations := UruncAnnotations(cfg.Annotations, image.Urunc)
-	err := checkCRIKeys(annotations)
-	if err != nil {
-		return nil, err
-	}
-	err = checkBootsVM(annotations)
-	if err != nil {
-		return nil, err
-	}
-	process, err := processFromImage(image.Config, cfg.Args)
-	if err != nil {
-		return nil, err
-	}
 	img := image.Image
+	process, err := runProcess(image.Config, cfg)
+	if err != nil {
+		return nil, err
+	}
+	plan, err := isolationPlan(cfg, image.Urunc, img.Target().Digest.String(),
+		specs.User{UID: process.User.UID, GID: process.User.GID})
+	if err != nil {
+		return nil, err
+	}
+	err = checkCRIKeys(plan.Annotations)
+	if err != nil {
+		return nil, err
+	}
+	if plan.CheckBoot {
+		err = checkBootsVM(plan.Annotations)
+		if err != nil {
+			return nil, err
+		}
+	}
 	err = unpack(ctx, img, cfg.Snapshotter)
 	if err != nil {
 		return nil, err
@@ -548,34 +595,29 @@ func newContainer(ctx context.Context, c *client.Client, image RunImage, cfg Run
 		// run sets replaces the image's instead of following it.
 		oci.WithEnv(cfg.Env),
 		oci.WithProcessCwd(process.Cwd),
-		oci.WithUIDGID(process.User.UID, process.User.GID),
-		oci.WithAnnotations(annotations),
-		// urunc reads a spec with no linux.seccomp as an unconfined
-		// container and starts the monitor without its own syscall filter:
-		// hvi gets --no-sandbox, firecracker --no-seccomp. urunc never
-		// applies the profile itself (it clears libcontainer's), so the
-		// profile's presence is what keeps the monitor's filter on.
-		// containerd's default spec has none; nerdctl adds this same
-		// default profile. It allows syscalls by the process's capabilities,
-		// so an option that changes them must come before it.
-		seccomp.WithDefaultProfile(),
+		oci.WithUIDGID(plan.User.UID, plan.User.GID),
+		oci.WithAnnotations(plan.Annotations),
 	}
+	// The isolation's own options: the default seccomp profile for both,
+	// and for a process instance a pids limit, no swap past its memory
+	// limit, AppArmor where the host enforces it, and no capabilities when
+	// it runs as a user other than root.
+	// containerd's default spec has no seccomp profile, but it already
+	// carries the default capability set, NoNewPrivileges, and the masked
+	// and read-only paths, so nothing else is added. The profile allows
+	// syscalls by the process's capabilities, so an option that changes
+	// them must come before these.
+	specOpts = append(specOpts, plan.Extra...)
 	if cfg.MemoryMB > 0 {
 		specOpts = append(specOpts, oci.WithMemoryLimit(uint64(cfg.MemoryMB)*1024*1024))
 	}
 	if cfg.CPUs > 0 {
 		specOpts = append(specOpts, oci.WithCPUCFS(int64(cfg.CPUs)*cpuPeriod, cpuPeriod))
 	}
-	if len(cfg.Mounts) > 0 {
-		specOpts = append(specOpts, oci.WithMounts(cfg.Mounts))
+	if len(plan.Mounts) > 0 {
+		specOpts = append(specOpts, oci.WithMounts(plan.Mounts))
 	}
-	labels := map[string]string{
-		LabelName:        cfg.Name,
-		LabelBackend:     cfg.Backend,
-		LabelImageDigest: img.Target().Digest.String(),
-		LabelLogFile:     cfg.LogFile,
-		LabelNetwork:     "none",
-	}
+	labels := plan.Labels
 	if cfg.Network != nil {
 		specOpts = append(specOpts, withNetwork(cfg.Network))
 		labels[LabelNetwork] = cfg.Network.Mode
@@ -589,8 +631,8 @@ func newContainer(ctx context.Context, c *client.Client, image RunImage, cfg Run
 		// Before WithNewSnapshot, which prepares the snapshot in the
 		// container's snapshotter.
 		client.WithSnapshotter(cfg.Snapshotter),
-		client.WithNewSnapshot(id, img),
-		client.WithRuntime(RuntimeName, nil),
+		client.WithNewSnapshot(id, img, plan.SnapshotOpts...),
+		client.WithRuntime(plan.Runtime, nil),
 		client.WithNewSpec(specOpts...),
 		// Not client.WithImageConfigLabels: urunc's shim copies a
 		// container's com.urunc.unikernel.* labels into the spec, and the
@@ -753,14 +795,43 @@ type process struct {
 // image with no command runs /bin/sh. Linux follows docker, as containerd's
 // own clients do.
 func processFromImage(config ocispec.ImageConfig, args []string) (process, error) {
+	return runProcess(config, RunConfig{Args: args})
+}
+
+// runProcess is processFromImage for the instance cfg describes. A process
+// instance with an ExecHost runs its Path with cfg.Args, and the image's
+// Entrypoint and Cmd are ignored. A process instance with an Init runs the
+// command under it, and hull's init takes no command and idles. An idle
+// init runs no command at all: the image's Entrypoint and Cmd, cfg.Args and
+// an ExecHost's Path are ignored, though the ExecHost is still bound and
+// pinned for hull exec.
+func runProcess(config ocispec.ImageConfig, cfg RunConfig) (process, error) {
 	var p process
-	cmd := config.Cmd
-	if len(args) > 0 {
-		cmd = args
+	proc := cfg.Isolation == isolation.Process
+	switch {
+	case proc && cfg.Init != nil && cfg.Init.Idle:
+		if cfg.Init.Mode != InitHull {
+			return process{}, fmt.Errorf("only hull's init idles with no command, not %s", cfg.Init.Mode)
+		}
+	case proc && cfg.ExecHost != nil:
+		p.Args = append([]string{cfg.ExecHost.Path}, cfg.Args...)
+	default:
+		cmd := config.Cmd
+		if len(cfg.Args) > 0 {
+			cmd = cfg.Args
+		}
+		p.Args = append(append([]string{}, config.Entrypoint...), cmd...)
 	}
-	p.Args = append(append([]string{}, config.Entrypoint...), cmd...)
-	if len(p.Args) == 0 {
+	idles := proc && cfg.Init != nil && cfg.Init.Mode == InitHull
+	if len(p.Args) == 0 && !idles {
 		return process{}, errors.New("the image has no command to run, and none was given")
+	}
+	if proc && cfg.Init != nil {
+		args, err := initArgs(cfg.Init, p.Args)
+		if err != nil {
+			return process{}, err
+		}
+		p.Args = args
 	}
 	p.Cwd = config.WorkingDir
 	if p.Cwd == "" {
