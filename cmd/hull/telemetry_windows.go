@@ -16,7 +16,11 @@
 
 package main
 
-import "github.com/brig-sh/hull/pkg/store"
+import (
+	"time"
+
+	"github.com/brig-sh/hull/pkg/store"
+)
 
 // Telemetry is not built into the Windows binary in this round: cmd/hull
 // does not import pkg/telemetry on Windows, `hull telemetry` and the
@@ -28,3 +32,16 @@ import "github.com/brig-sh/hull/pkg/store"
 // also records on the instance that it did, which a build that sends
 // nothing has no reason to.
 func sendEndOnce(*store.Store, *store.InstanceState) {}
+
+// sendCommandEvent would report the outcome of a command.
+func sendCommandEvent(string, string) {}
+
+// vcpusFromCmdLine would read the vCPU count off a VMM command line for the
+// metrics sampler. Nothing samples, so it reports none.
+func vcpusFromCmdLine([]string) int { return 0 }
+
+// startVMMMetricsSampler would sample the VM an exec session is attached
+// to. It starts nothing, and its stop does nothing.
+func startVMMMetricsSampler(int, string, int, time.Time, string) (stop func()) {
+	return func() {}
+}

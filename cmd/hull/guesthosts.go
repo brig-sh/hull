@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//go:build darwin
+//go:build darwin || windows
 
 package main
 
@@ -24,6 +24,26 @@ import (
 	"strings"
 	"syscall"
 )
+
+// errImagePlantedPath marks a containment refusal: a file hull was about to
+// write into, read out of, or boot from an unpacked image turned out to lead
+// somewhere else on the host.
+//
+// The entry being there is not a bug in the extractor. pkg/ociclient/unpack.go
+// preserves absolute symlinks on purpose -- real images need them
+// ("usr/bin/awk -> /etc/alternatives/awk") -- and its own os.Root refuses to
+// traverse one, so nothing the extractor writes can leave the rootfs. What that
+// argument does not cover is hull's own host-side writers here in cmd/hull,
+// which used filepath.Join and plain os.WriteFile: an image shipping
+// "urunit.conf" as a symlink to a file in the caller's home had hull truncate
+// and rewrite that file, with content the image largely chose
+// (the urunit config embeds the image's own environment).
+//
+// This is a refusal, not an I/O error, and callers must not carry on past it:
+// continuing means an image aimed hull at a host path and hull said nothing.
+// They test for it with errors.Is so a planted path is distinguishable from a
+// full disk or a read-only store.
+var errImagePlantedPath = errors.New("the image planted a path that leads out of the rootfs")
 
 // rootfsRefusal labels what an os.Root operation on an unpacked image returned,
 // separating containment from ordinary failure.

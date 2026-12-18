@@ -38,5 +38,12 @@ func (c *Client) linkBundleRootfs(_, imageDigest string) error {
 // etc/passwd and etc/group the pull saved from the image, since there is
 // no unpacked tree to read them from.
 func (c *Client) userLookupDir(_, imageDigest string) string {
-	return filepath.Join(c.store.ImageDir(imageDigest), guestFilesDir)
+	return GuestFilesPath(c.store, imageDigest)
+}
+
+// GuestFilesPath is the directory of the files a pull saved from the image
+// beside its rootfs.ext4: etc/passwd, etc/group and etc/hosts, when the
+// image has them.
+func GuestFilesPath(s *store.Store, imageDigest string) string {
+	return filepath.Join(s.ImageDir(imageDigest), guestFilesDir)
 }

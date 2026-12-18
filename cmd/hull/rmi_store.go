@@ -203,6 +203,10 @@ func vmmMayBeLive(inst *store.InstanceState) bool {
 	if inst.Status == store.StatusStarting && inst.PID == 0 {
 		return true
 	}
-	return (inst.Status == "running" || inst.Status == store.StatusStarting) &&
-		inst.PID > 0 && processIsAVMM(inst.PID, inst)
+	if (inst.Status != "running" && inst.Status != store.StatusStarting) || inst.PID <= 0 {
+		return false
+	}
+	// A process that cannot be examined may be the VM: its image stays.
+	m, _ := matchRecordedVMM(inst.PID, inst)
+	return m != vmmNotRecorded
 }

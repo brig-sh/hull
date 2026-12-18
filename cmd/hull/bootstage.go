@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//go:build darwin
+//go:build darwin || windows
 
 package main
 
@@ -122,6 +122,17 @@ func underBootAssetDir(storeDir, path string) (bool, error) {
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)), nil
 }
 
+// The names hull's own copies of the host-supplied boot assets take inside
+// the instance directory. They are fixed, and deliberately not derived from
+// anything an image says: a destination assembled from image content would
+// put the attacker back on the other side of the path hull is trying to own.
+// They differ from the names of the image's own boot files, so a run that
+// stages both an image kernel and a host kernel cannot collide on one file.
+const (
+	stagedHostKernelName = "boot-kernel"
+	stagedHostInitrdName = "boot-initrd"
+)
+
 // maxBootFileBytes bounds a staged kernel or initrd.
 //
 // 2 GiB is far past anything real -- the guest kernels hull ships are tens of
@@ -170,7 +181,7 @@ func stageHostBootFile(hostPath, instanceDir, staged string) (string, error) {
 	}
 
 	dest := filepath.Join(instanceDir, staged)
-	dst, err := os.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY|syscall.O_NOFOLLOW, 0o600)
+	dst, err := os.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY|openNoFollow, 0o600)
 	if err != nil {
 		return "", fmt.Errorf("%w %q to %s: %w", errStageBootFile, hostPath, dest, err)
 	}

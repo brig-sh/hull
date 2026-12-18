@@ -17,6 +17,7 @@
 package main
 
 import (
+	"io"
 	"time"
 
 	"github.com/brig-sh/hull/internal/isolation"
@@ -58,3 +59,15 @@ func lockProcessStart(*store.Store, string) (func(), error) {
 // clearInstanceFlags has nothing to clear on Windows, which has no file
 // flags to lock a process instance's directory with.
 func clearInstanceFlags(string) {}
+
+// processIO is the standard streams of a command run in a process instance.
+type processIO struct {
+	In       io.Reader
+	Out, Err io.Writer
+}
+
+// processExec runs a command in a process instance, which a Windows run does
+// not make.
+func processExec(*store.Store, *store.InstanceState, []string, string, string, bool, []string, processIO) (int, error) {
+	return 0, errProcessNotPorted()
+}

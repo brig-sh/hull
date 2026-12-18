@@ -28,8 +28,6 @@ var notPortedCases = []struct {
 	argv []string
 	name string
 }{
-	{[]string{"run", "alpine"}, "hull run"},
-	{[]string{"run", "-d", "--name", "x", "alpine"}, "hull run"},
 	{[]string{"run", "--shared-dir-fd", "3:/w", "alpine"}, "hull run --shared-dir-fd"},
 	{[]string{"run", "--gui", "alpine"}, "hull run --gui"},
 	{[]string{"run", "--gui-title", "t", "alpine"}, "hull run --gui-title"},
@@ -37,9 +35,6 @@ var notPortedCases = []struct {
 	{[]string{"run", "--qemu-path", "q", "alpine"}, "hull run --qemu-path"},
 	{[]string{"run", "--rootfs-type", "block", "alpine"}, "hull run --rootfs-type"},
 	{[]string{"run", "--hypervisor", "qemu", "alpine"}, "hull run --hypervisor qemu"},
-	{[]string{"exec", "x", "sh"}, "hull exec"},
-	{[]string{"exec", "-t", "x", "sh"}, "hull exec"},
-	{[]string{"pull", "alpine"}, "building the image root filesystem"},
 	{[]string{"checkpoint", "x"}, "hull checkpoint"},
 	{[]string{"restore", "x"}, "hull restore"},
 	{[]string{"prune"}, "hull prune"},

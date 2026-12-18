@@ -2019,45 +2019,6 @@ func checkHviNetworking(vmm hypervisors.VmmType, netMode, gatewaySock string) er
 		netMode)
 }
 
-// imageCarriesKernel reports whether the image brought a kernel of its own, in
-// which case there is nothing for the generic boot assets to do.
-//
-// "unikernel" is not a file name. pkg/ociclient writes it as the default for
-// both keys when an image has no urunc labels at all, and the boot path below
-// already treats it as "no kernel here" rather than as a path to look up in the
-// rootfs. Anything else is a real, image-relative path put there by bunny.
-func imageCarriesKernel(annotations map[string]string) bool {
-	for _, key := range []string{
-		"com.urunc.unikernel.binary",
-		"com.urunc.unikernel.kernel",
-	} {
-		if v := annotations[key]; v != "" && v != "unikernel" {
-			return true
-		}
-	}
-	return false
-}
-
-// errImagePlantedPath marks a containment refusal: a file hull was about to
-// write into, read out of, or boot from an unpacked image turned out to lead
-// somewhere else on the host.
-//
-// The entry being there is not a bug in the extractor. pkg/ociclient/unpack.go
-// preserves absolute symlinks on purpose -- real images need them
-// ("usr/bin/awk -> /etc/alternatives/awk") -- and its own os.Root refuses to
-// traverse one, so nothing the extractor writes can leave the rootfs. What that
-// argument does not cover is hull's own host-side writers here in cmd/hull,
-// which used filepath.Join and plain os.WriteFile: an image shipping
-// "urunit.conf" as a symlink to a file in the caller's home had hull truncate
-// and rewrite that file, with content the image largely chose
-// (the urunit config embeds the image's own environment).
-//
-// This is a refusal, not an I/O error, and callers must not carry on past it:
-// continuing means an image aimed hull at a host path and hull said nothing.
-// They test for it with errors.Is so a planted path is distinguishable from a
-// full disk or a read-only store.
-var errImagePlantedPath = errors.New("the image planted a path that leads out of the rootfs")
-
 // preflightStreamGateway returns the QEMU stream socket of the gateway whose
 // control socket is gatewaySock, which qemu and hvi join. It refuses a socket
 // verifyControlSocket refuses, since whoever serves it gets the guest's
@@ -2193,15 +2154,10 @@ func imageFileHostPath(rootfsDir, name string) (string, error) {
 // instance directory. They are fixed, and deliberately not derived from what
 // the image called them: a destination assembled from image content would put
 // the attacker back on the other side of the path hull is trying to own.
-// "container-boot-initrd" alongside them is the same idea for the --boot-initrd
-// flag, which stages a host file for the same reason.
+// The host-supplied boot assets have names of their own in bootstage.go.
 const (
 	stagedKernelName = "image-kernel"
 	stagedInitrdName = "image-initrd"
-	// The host-supplied boot assets get their own names, so a run that stages
-	// both an image kernel and a host kernel cannot collide on one file.
-	stagedHostKernelName = "boot-kernel"
-	stagedHostInitrdName = "boot-initrd"
 )
 
 // stageImageBootFile copies a file the image nominated into the instance

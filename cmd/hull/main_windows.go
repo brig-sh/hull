@@ -112,6 +112,7 @@ func newApp() *cli.Command {
 			notPortedCommand("network-gateway", "run the user-mode network gateway"),
 			notPortedCommand("telemetry", "control anonymous usage and crash telemetry"),
 			versionCommand(),
+			ctrlEventCommand(),
 		},
 	}
 }

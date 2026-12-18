@@ -33,10 +33,16 @@ const strayVMMHint = "check for a stray process with `ps ax | grep vz-runner`"
 
 // requestVMMStop asks the VMM of a running instance to stop its guest.
 // SIGTERM: vz-runner traps it and calls VZVirtualMachine.requestStop, and
-// QEMU and hvi exit cleanly on it.
-func requestVMMStop(_ *store.Store, state *store.InstanceState) error {
+// QEMU and hvi exit cleanly on it. Sending a signal does not wait, so the
+// stop's deadline has nothing to bound here.
+func requestVMMStop(_ *store.Store, state *store.InstanceState, _ time.Time) error {
 	return syscall.Kill(state.PID, syscall.SIGTERM)
 }
+
+// secondVMMStop is the stage stop takes after SIGTERM, before SIGKILL. A
+// VMM that SIGTERM did not stop has nothing else to be asked, so there is
+// none.
+var secondVMMStop func(state *store.InstanceState, deadline time.Time) error
 
 // killVMM ends a VMM with SIGKILL. A process that is already gone is not an
 // error.
@@ -141,6 +147,34 @@ func reapOrphanVMM(s *store.Store, state *store.InstanceState) bool {
 
 func vmmProcessMatches(pid int) bool {
 	return processIsAVMM(pid, nil)
+}
+
+// vmmRecordMatches is vmmProcessMatches for the pid of a record. The pid is
+// all it checks.
+func vmmRecordMatches(state *store.InstanceState) bool {
+	return vmmProcessMatches(state.PID)
+}
+
+// matchRecordedVMM is processIsAVMM as a vmmMatch. ps answers for every pid
+// it is asked about, so a macOS VMM is never unknown.
+func matchRecordedVMM(pid int, state *store.InstanceState) (vmmMatch, error) {
+	if processIsAVMM(pid, state) {
+		return vmmRecorded, nil
+	}
+	return vmmNotRecorded, nil
+}
+
+// matchRecordForKill is vmmRecordMatches as a vmmMatch, for `rm --force`.
+func matchRecordForKill(state *store.InstanceState) (vmmMatch, error) {
+	if vmmRecordMatches(state) {
+		return vmmRecorded, nil
+	}
+	return vmmNotRecorded, nil
+}
+
+// killRecordedVMM ends the VMM of a record, as killVMM ends a pid.
+func killRecordedVMM(state *store.InstanceState) error {
+	return killVMM(state.PID)
 }
 
 // vmmExecutables are the program names hull spawns as a VMM.

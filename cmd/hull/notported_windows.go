@@ -51,10 +51,3 @@ func notPortedCommand(name, usage string) *cli.Command {
 		},
 	}
 }
-
-// The actions of the commands whose flags and arguments are shared with the
-// other builds (psargs.go and the rest), for the commands not ported yet.
-
-const execUserUsage = "run as this guest user (name, uid, or uid:gid); default: the image's configured user"
-
-func execInstance(context.Context, *cli.Command) error { return errNotPorted("hull exec") }

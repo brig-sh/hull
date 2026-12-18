@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//go:build darwin
+//go:build darwin || windows
 
 package main
 
@@ -22,10 +22,8 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"sync"
-	"syscall"
 
 	"github.com/NOFireAI/urunit/go/agentproto"
 	"github.com/urfave/cli/v3"
@@ -172,17 +170,12 @@ func execInstance(_ context.Context, cmd *cli.Command) error {
 			return fmt.Errorf("set raw mode: %w", err)
 		}
 		defer restoreTerminal(origTermios)
+		catchTTYInterrupt(origTermios)
 	} else {
 		// Without a raw-mode tty, forward termination signals explicitly.
-		sigs := make(chan os.Signal, 1)
-		signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
-		go func() {
-			for sig := range sigs {
-				if s, ok := sig.(syscall.Signal); ok {
-					_ = writeJSON(agentproto.TypeSignal, agentproto.Signal{Signal: int(s)})
-				}
-			}
-		}()
+		forwardExecSignals(func(sig int) {
+			_ = writeJSON(agentproto.TypeSignal, agentproto.Signal{Signal: sig})
+		})
 	}
 
 	// Following resizes is a question about the descriptor we measured, not
@@ -200,10 +193,11 @@ func execInstance(_ context.Context, cmd *cli.Command) error {
 	}
 
 	// stdin pump.
+	stdin := execStdin(useTTY && stdinIsTTY)
 	go func() {
 		buf := make([]byte, 32*1024)
 		for {
-			n, rerr := os.Stdin.Read(buf)
+			n, rerr := stdin.Read(buf)
 			if n > 0 {
 				if werr := writeFrame(agentproto.TypeStdin, buf[:n]); werr != nil {
 					return
@@ -254,20 +248,3 @@ func execInstance(_ context.Context, cmd *cli.Command) error {
 		}
 	}
 }
-
-// sanitizeGuestError makes an error safe to print when its message may carry
-// guest-chosen bytes.
-//
-// Wrapping rather than reformatting keeps errors.Is and errors.As working for
-// callers that check the class, while what reaches the terminal is filtered.
-func sanitizeGuestError(err error) error {
-	if err == nil {
-		return nil
-	}
-	return sanitizedError{err}
-}
-
-type sanitizedError struct{ err error }
-
-func (e sanitizedError) Error() string { return sanitizeGuestText(e.err.Error()) }
-func (e sanitizedError) Unwrap() error { return e.err }

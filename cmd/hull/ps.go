@@ -62,7 +62,9 @@ func renderInstances(s *store.Store, out io.Writer) error {
 		// a pid; the same check belongs on the read path.
 		//
 		// The check is the one the record's isolation calls for. A record
-		// whose isolation this hull does not know is left as it is.
+		// whose isolation this hull does not know is left as it is, and so is
+		// a microVM whose pid cannot be examined: it may well be the VM, and a
+		// record marked stopped would let rm delete its disks.
 		if state.PID <= 0 || state.Status != "running" {
 			continue
 		}

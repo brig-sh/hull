@@ -230,11 +230,17 @@ func stopInstanceIn(s *store.Store, instanceID string, timeoutSecs int) error {
 
 	// Verify the recorded pid still belongs to our VMM before signaling —
 	// a crashed VMM plus pid reuse would otherwise TERM an innocent process.
-	if !processIsAVMM(state.PID, state) {
+	// A process that cannot be examined is neither: it is not signalled,
+	// and the record is not marked stopped while a VM may still be running.
+	switch m, err := matchRecordedVMM(state.PID, state); m {
+	case vmmNotRecorded:
 		markStopped(s, state, true)
 		stopped = true
 		fmt.Printf("Instance %s stopped (process already gone)\n", instanceID)
 		return nil
+	case vmmUnknown:
+		return fmt.Errorf("instance %s: cannot tell whether pid %d is still its VMM, "+
+			"so it is neither stopped nor marked stopped: %w", instanceID, state.PID, err)
 	}
 
 	// Try graceful shutdown via QMP first
@@ -260,19 +266,33 @@ func stopInstanceIn(s *store.Store, instanceID string, timeoutSecs int) error {
 	// VZVirtualMachine.requestStop (ACPI-style), and QEMU also exits
 	// cleanly. Previously the Vz path went straight to SIGKILL.
 	log.Debugf("Sending SIGTERM to PID %d", state.PID)
-	if err := requestVMMStop(s, state); err == nil {
-		if waitForExit(state.PID, time.Until(budgetDeadline)) {
+	if err := requestVMMStop(s, state, budgetDeadline); err == nil {
+		// Where the host has a second stage, the guest gets half of what
+		// is left and the second stage the rest, so --timeout stays the
+		// whole budget.
+		guestDeadline := stageDeadline(time.Now(), budgetDeadline, secondVMMStop != nil)
+		if waitForExit(state.PID, time.Until(guestDeadline)) {
 			markStopped(s, state, true)
 			stopped = true
 			fmt.Printf("Instance %s stopped\n", instanceID)
 			return nil
+		}
+		if secondVMMStop != nil && time.Now().Before(budgetDeadline) {
+			if err := secondVMMStop(state, budgetDeadline); err != nil {
+				log.Warnf("instance %s: %v", instanceID, err)
+			} else if waitForExit(state.PID, time.Until(budgetDeadline)) {
+				markStopped(s, state, true)
+				stopped = true
+				fmt.Printf("Instance %s stopped\n", instanceID)
+				return nil
+			}
 		}
 		log.Warnf("SIGTERM timeout for instance %s, using SIGKILL", instanceID)
 	}
 
 	// Fall back to SIGKILL
 	log.Debugf("Sending SIGKILL to PID %d", state.PID)
-	err = killVMM(state.PID)
+	err = killRecordedVMM(state)
 	if err != nil && !os.IsNotExist(err) {
 		// Check if process exists first
 		if !vmmAlive(state.PID) {
@@ -290,4 +310,14 @@ func stopInstanceIn(s *store.Store, instanceID string, timeoutSecs int) error {
 	stopped = true
 	fmt.Printf("Instance %s stopped\n", instanceID)
 	return nil
+}
+
+// stageDeadline returns when the guest's own shutdown has to be done by:
+// the budget's deadline, or, where the host has a second stage, halfway from
+// now to it, so the second stage gets the other half.
+func stageDeadline(now, deadline time.Time, staged bool) time.Time {
+	if !staged || !now.Before(deadline) {
+		return deadline
+	}
+	return now.Add(deadline.Sub(now) / 2)
 }

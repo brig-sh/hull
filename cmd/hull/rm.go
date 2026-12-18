@@ -71,7 +71,7 @@ func removeInstanceIn(s *store.Store, instanceID string, force bool) error {
 		if !force {
 			return fmt.Errorf("instance is running, use --force to stop it first")
 		}
-		if err := forceKillVMM(instanceID, state.PID); err != nil {
+		if err := forceKillVMM(instanceID, state); err != nil {
 			return err
 		}
 	} else if state.Status == store.StatusStarting {
@@ -140,16 +140,23 @@ func removeProcessInstance(s *store.Store, state *store.InstanceState, force boo
 // to do, which made it a way to SIGKILL an arbitrary host process. `stop` and
 // `checkpoint` both check the identity before signalling; this path simply
 // never did.
-func forceKillVMM(instanceID string, pid int) error {
-	if !vmmProcessMatches(pid) {
+func forceKillVMM(instanceID string, state *store.InstanceState) error {
+	pid := state.PID
+	switch m, err := matchRecordForKill(state); m {
+	case vmmNotRecorded:
 		// Nothing of ours is there any more, so there is nothing to kill and
 		// the record is stale: removing it is exactly what was asked for.
 		log.Debugf("instance %s: pid %d is not one of our VMMs, not signalling it", instanceID, pid)
 		return nil
+	case vmmUnknown:
+		// A process that is there and cannot be examined may be the VM, and
+		// its directory is the VM's disks.
+		return fmt.Errorf("cannot tell whether pid %d is still the VMM of %s; "+
+			"refusing to delete its directory while it may be running: %w", pid, instanceID, err)
 	}
 
 	log.Debugf("Force stopping instance %s (pid %d)", instanceID, pid)
-	if err := killVMM(pid); err != nil {
+	if err := killRecordedVMM(state); err != nil {
 		return fmt.Errorf("failed to kill VMM for %s (pid %d): %w", instanceID, pid, err)
 	}
 	if !waitForExit(pid, forceKillGrace) {
