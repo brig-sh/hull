@@ -405,7 +405,7 @@ jobs:
 
       - name: Unit tests
         shell: pwsh
-        run: go test -count=1 ./cmd/hull ./internal/bootassets ./internal/ext4img ./internal/hvicmd ./internal/netgw ./pkg/ociclient ./pkg/store
+        run: go test -count=1 ./cmd/hull ./internal/appcontainer ./internal/bootassets ./internal/ext4img ./internal/hvicmd ./internal/isolation ./internal/netgw ./internal/procinit ./internal/relay ./pkg/ociclient ./pkg/store
 
   build:
     name: build (go + swift, ad-hoc signed)
