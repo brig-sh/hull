@@ -160,6 +160,21 @@ func queueStamp() int64 {
 	}
 }
 
+// Pending reports whether a queue holds a file that no upload has claimed.
+// It is false with telemetry off, whatever is on disk. A caller uses it to
+// start an uploader only when there is something to upload.
+func (c *Client) Pending() bool {
+	if !c.Enabled() {
+		return false
+	}
+	for _, name := range []string{crashDirName, outboxDirName} {
+		if len(queuedFiles(filepath.Join(c.cfg.StoreDir, name))) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // UploadPendingAsync uploads the queues from a background goroutine,
 // tracked like any delivery, so initialization never blocks on it. Exit
 // truncation is safe: a file leaves a queue only on a 2xx response, so an
