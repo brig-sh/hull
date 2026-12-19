@@ -93,13 +93,16 @@ func (c *Client) CapturePanic(recovered any, stack []byte, command, backend stri
 	c.enqueue(crashDirName, maxCrashFiles, body)
 }
 
-// Queue writes one event to the outbox instead of sending it, for the next
-// invocation with telemetry on to upload, and returns the file it wrote, or
-// "" when it wrote none. In debug mode it prints the event and writes nothing,
-// so a later run cannot send what debug mode showed. It is for an exit that cannot wait for the network:
-// brig queues its command event right before it hands its process to hull,
-// and hull uploads it while the session runs. Removing the file before an
-// upload claims it takes the event back.
+// Queue writes one event to the outbox instead of sending it, for a later
+// upload, and returns the file it wrote, or "" when it wrote none. In debug
+// mode it prints the event and writes nothing, so a later run cannot send
+// what debug mode showed.
+//
+// It is for an exit that does not wait for the network. hull queues its
+// command event and starts an uploader for it. brig queues its own right
+// before it hands its process to hull, and hull starts the upload while the
+// session runs. Removing the file before an upload claims it takes the event
+// back.
 func (c *Client) Queue(event string, fields map[string]string) string {
 	if !c.Sends(event) {
 		return ""
@@ -176,7 +179,7 @@ func (c *Client) Pending() bool {
 }
 
 // UploadPendingAsync uploads the queues from a background goroutine,
-// tracked like any delivery, so initialization never blocks on it. Exit
+// tracked like any delivery, so the caller does not block on it. Exit
 // truncation is safe: a file leaves a queue only on a 2xx response, so an
 // interrupted upload retries on a later run.
 func (c *Client) UploadPendingAsync() {
