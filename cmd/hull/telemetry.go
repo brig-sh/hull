@@ -28,6 +28,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/brig-sh/hull/pkg/store"
@@ -44,6 +45,10 @@ var telemetryClient *telemetry.Client
 // telemetryCmdName is the top-level subcommand of this invocation, for
 // the command event.
 var telemetryCmdName string
+
+// telemetryDir is the telemetry state directory of this invocation. The
+// uploader it starts is handed the same one.
+var telemetryDir string
 
 // unknownCommand stands in for a first token that is not one of hull's
 // commands. The token can be anything the user typed: `hull ubuntu:latest`
@@ -109,8 +114,9 @@ func initTelemetry(cmd *cli.Command) {
 	// stamped: every release before this one reported 0.1.0-rcN, and a v on the
 	// next would split one series in two for anything that groups by version.
 	version := strings.TrimPrefix(build.Version, "v")
+	telemetryDir = telemetryStateDir(cmd)
 	telemetryClient = telemetry.Init(telemetry.Config{
-		StoreDir:  telemetryStateDir(cmd),
+		StoreDir:  telemetryDir,
 		Version:   version,
 		OSVersion: telemetry.HostOS(),
 		Uname:     telemetry.HostUname(),
@@ -126,10 +132,16 @@ func initTelemetry(cmd *cli.Command) {
 	if telemetryClient.Enabled() {
 		log.Debug("telemetry enabled")
 	}
-	// Crashes are uploaded in the background on the invocation after
-	// they happen, so the report survives even when the crash killed
-	// networking or skipped every defer -- and init never waits on it.
-	telemetryClient.UploadPendingAsync()
+	// Crashes are uploaded on the invocation after they happen, so the
+	// report survives even when the crash killed networking or skipped
+	// every defer. The uploader is a process of its own, so that neither
+	// init nor the exit path waits for it. Debug mode prints the queues
+	// to this invocation's stderr, which the uploader does not have.
+	if telemetryClient.Debug() {
+		telemetryClient.UploadPendingAsync()
+	} else if telemetryClient.Pending() {
+		startUploader()
+	}
 }
 
 // telemetryStateDir is where this invocation keeps its telemetry state: next
@@ -187,12 +199,17 @@ func knownBackend(backend string) string {
 
 // sendCommandEvent reports how this invocation ended. Called from the
 // two exit funnels in main.go and from the exec frame loop, whose bare
-// os.Exit skips both. Delivery is asynchronous; the exit path grants a
-// bounded grace here so a short-lived invocation (a detached `run`)
-// does not exit before its events -- including the earlier start event
-// -- reach a slow, CDN-fronted endpoint. Flush returns the instant
-// delivery completes, so a reachable endpoint adds no perceptible
-// delay.
+// os.Exit skips both.
+//
+// The event goes to the outbox and an uploader sends it after this
+// process has exited. A POST to the endpoint needs a TLS handshake, and
+// an exit that waited for one took a few hundred milliseconds on every
+// command, `hull exec` included.
+//
+// The events of a run are sent from this process, so the exit path still
+// grants them a bounded grace: a detached `run` must not exit before its
+// start event reaches a slow endpoint. Flush returns at once when nothing
+// is in flight.
 func sendCommandEvent(outcome, errClass string) {
 	if telemetryCmdName == "" {
 		return
@@ -204,8 +221,63 @@ func sendCommandEvent(outcome, errClass string) {
 	if errClass != "" {
 		fields["error_class"] = errClass
 	}
-	telemetryClient.Send("command", fields)
+	if !queueCommandEvent(fields) {
+		telemetryClient.Send("command", fields)
+	}
 	telemetryClient.Flush(telemetry.FlushTimeout)
+}
+
+// queueCommandEvent writes the command event to the outbox, starts an
+// uploader for it, and returns whether the event is in the outbox.
+//
+// It returns false in debug mode, where Send prints the event, and when
+// the outbox cannot be written. The caller sends the event itself then.
+// An event whose uploader did not start stays in the outbox for the next
+// command.
+func queueCommandEvent(fields map[string]string) bool {
+	if telemetryClient.Debug() || telemetryClient.Queue("command", fields) == "" {
+		return false
+	}
+	startUploader()
+	return true
+}
+
+// startUploader starts `hull telemetry flush` in a session of its own, with
+// no terminal and no stdio, and does not wait for it to finish. It is a
+// variable so that a test can count the calls and start no process.
+var startUploader = func() {
+	exe, err := os.Executable()
+	if err != nil {
+		return
+	}
+	cmd := uploaderCmd(exe, telemetryDir)
+	if cmd.Start() != nil {
+		return
+	}
+	// A run can outlive its uploader by hours. Wait reaps the uploader.
+	go func() { _ = cmd.Wait() }()
+}
+
+// uploaderCmd returns the command startUploader starts.
+func uploaderCmd(exe, stateDir string) *exec.Cmd {
+	cmd := exec.Command(exe, "telemetry", "flush", "--state-dir", stateDir)
+	cmd.Dir = "/"
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	return cmd
+}
+
+// flushTelemetry uploads the queues of stateDir and returns when it is done.
+// It is the body of `hull telemetry flush`.
+//
+// The consent decision is read again here and never asked: the process has
+// no terminal. It inherits the environment of the command that started it,
+// so an opt-out or a suppress list of that command holds here too.
+func flushTelemetry(stateDir string) {
+	telemetry.Init(telemetry.Config{
+		StoreDir:   stateDir,
+		Version:    strings.TrimPrefix(build.Version, "v"),
+		Unattended: true,
+	}).UploadPending()
 }
 
 // errorClass buckets a command failure into the coarse, stable classes
@@ -622,6 +694,23 @@ func telemetryCommand() *cli.Command {
 				Usage: "show the effective telemetry state",
 				Action: func(_ context.Context, cmd *cli.Command) error {
 					fmt.Printf("telemetry: %s\n", telemetry.Status(telemetryStateDir(cmd)))
+					return nil
+				},
+			},
+			{
+				// startUploader runs it. A person has no reason to.
+				Name:   "flush",
+				Usage:  "upload the queued telemetry events and crash reports",
+				Hidden: true,
+				Flags: []cli.Flag{
+					&cli.StringFlag{Name: "state-dir", Usage: "telemetry state directory"},
+				},
+				Action: func(_ context.Context, cmd *cli.Command) error {
+					dir := cmd.String("state-dir")
+					if dir == "" {
+						dir = telemetryStateDir(cmd)
+					}
+					flushTelemetry(dir)
 					return nil
 				},
 			},

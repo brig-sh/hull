@@ -69,6 +69,10 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	}
+	// The test binary is what os.Executable names here, and an uploader
+	// started from it would run the tests again. A test that needs to see
+	// the start replaces the function itself.
+	startUploader = func() {}
 	os.Exit(m.Run())
 }
 

@@ -21,9 +21,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -215,5 +218,166 @@ func TestTelemetryStateLivesOutsideTheDefaultStore(t *testing.T) {
 		if got := telemetryStateDir(root); got != want {
 			t.Errorf("--store-dir %s: state in %q, want %q", store, got, want)
 		}
+	}
+}
+
+// telemetryFixture points telemetry at a server that counts its requests and
+// answers them through handler, enables a client on a fresh state directory,
+// and counts the uploaders the code under test starts. Nothing is started.
+func telemetryFixture(t *testing.T, handler http.HandlerFunc) (dir string, requests, uploaders *atomic.Int32) {
+	t.Helper()
+	requests, uploaders = new(atomic.Int32), new(atomic.Int32)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if handler != nil {
+			handler(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv(telemetry.EnvDisabled, "")
+	t.Setenv("DO_NOT_TRACK", "")
+	t.Setenv(telemetry.EnvSuppress, "")
+	t.Setenv(telemetry.EnvDebug, "")
+	t.Setenv(telemetry.EnvEndpoint, srv.URL)
+	dir = t.TempDir()
+	prevClient, prevName, prevDir, prevStart := telemetryClient, telemetryCmdName, telemetryDir, startUploader
+	t.Cleanup(func() {
+		telemetryClient, telemetryCmdName, telemetryDir, startUploader = prevClient, prevName, prevDir, prevStart
+	})
+	telemetryClient = telemetry.Init(telemetry.Config{StoreDir: dir, Version: "0.0.0-test"})
+	telemetryCmdName, telemetryDir = "exec", dir
+	startUploader = func() { uploaders.Add(1) }
+	return dir, requests, uploaders
+}
+
+func outboxFiles(t *testing.T, dir string) []string {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(dir, "outbox", "*.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+// An exit that waited for the POST took as long as the endpoint did, on every
+// command. The endpoint here never answers within the test.
+func TestCommandEventIsQueuedAndTheExitDoesNotWaitForTheEndpoint(t *testing.T) {
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	dir, requests, uploaders := telemetryFixture(t, func(http.ResponseWriter, *http.Request) { <-release })
+	if !telemetryClient.Enabled() {
+		t.Fatal("test telemetry client is disabled; it would assert nothing")
+	}
+
+	start := time.Now()
+	sendCommandEvent("ok", "")
+	if took := time.Since(start); took > telemetry.FlushTimeout/4 {
+		t.Fatalf("the exit path took %v; it waited for the endpoint", took)
+	}
+
+	files := outboxFiles(t, dir)
+	if len(files) != 1 {
+		t.Fatalf("want one queued command event, got %v", files)
+	}
+	body, err := os.ReadFile(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), `"command":"exec"`) || !strings.Contains(string(body), `"outcome":"ok"`) {
+		t.Fatalf("the queued event is not the command event:\n%s", body)
+	}
+	if n := uploaders.Load(); n != 1 {
+		t.Fatalf("started %d uploaders, want 1", n)
+	}
+	if n := requests.Load(); n != 0 {
+		t.Fatalf("this process made %d requests to the endpoint, want 0", n)
+	}
+}
+
+func TestCommandEventWithTelemetryOffQueuesNothingAndStartsNoUploader(t *testing.T) {
+	dir, requests, uploaders := telemetryFixture(t, nil)
+	t.Setenv("DO_NOT_TRACK", "1")
+	telemetryClient = telemetry.Init(telemetry.Config{StoreDir: dir, Version: "0.0.0-test"})
+
+	sendCommandEvent("ok", "")
+
+	if files := outboxFiles(t, dir); len(files) != 0 {
+		t.Fatalf("an opted-out command queued %v", files)
+	}
+	if u, r := uploaders.Load(), requests.Load(); u != 0 || r != 0 {
+		t.Fatalf("an opted-out command started %d uploaders and made %d requests", u, r)
+	}
+}
+
+// Debug mode prints an event and sends none. An event left in the outbox
+// would be sent by a later run.
+func TestCommandEventInDebugModeIsNotQueued(t *testing.T) {
+	dir, requests, uploaders := telemetryFixture(t, nil)
+	t.Setenv(telemetry.EnvDebug, "1")
+	telemetryClient = telemetry.Init(telemetry.Config{StoreDir: dir, Version: "0.0.0-test"})
+
+	sendCommandEvent("ok", "")
+
+	if files := outboxFiles(t, dir); len(files) != 0 {
+		t.Fatalf("debug mode queued %v", files)
+	}
+	if u, r := uploaders.Load(), requests.Load(); u != 0 || r != 0 {
+		t.Fatalf("debug mode started %d uploaders and made %d requests", u, r)
+	}
+}
+
+func TestFlushUploadsTheQueuedCommandEvent(t *testing.T) {
+	dir, requests, _ := telemetryFixture(t, nil)
+	sendCommandEvent("ok", "")
+	if len(outboxFiles(t, dir)) != 1 {
+		t.Fatal("no command event was queued; the flush would assert nothing")
+	}
+
+	flushTelemetry(dir)
+
+	if n := requests.Load(); n != 1 {
+		t.Fatalf("the flush made %d requests, want 1", n)
+	}
+	if files := outboxFiles(t, dir); len(files) != 0 {
+		t.Fatalf("a delivered event is still queued: %v", files)
+	}
+}
+
+// The uploader inherits the environment of the command that started it. An
+// opt-out there must stop the upload of an event queued before it.
+func TestFlushSendsNothingUnderAnOptOut(t *testing.T) {
+	dir, requests, _ := telemetryFixture(t, nil)
+	sendCommandEvent("ok", "")
+	if len(outboxFiles(t, dir)) != 1 {
+		t.Fatal("no command event was queued; the flush would assert nothing")
+	}
+
+	for _, optOut := range []string{"DO_NOT_TRACK", telemetry.EnvDisabled, telemetry.EnvSuppress} {
+		t.Run(optOut, func(t *testing.T) {
+			t.Setenv(optOut, "1")
+			flushTelemetry(dir)
+			if n := requests.Load(); n != 0 {
+				t.Fatalf("the flush made %d requests under %s=1, want 0", n, optOut)
+			}
+			if len(outboxFiles(t, dir)) != 1 {
+				t.Fatalf("the flush removed the queued event under %s=1", optOut)
+			}
+		})
+	}
+}
+
+// The uploader must not have a terminal to read or write, and must not die
+// with the session of the command that started it.
+func TestUploaderRunsFlushInASessionOfItsOwn(t *testing.T) {
+	cmd := uploaderCmd("/opt/hull", "/state")
+	want := []string{"/opt/hull", "telemetry", "flush", "--state-dir", "/state"}
+	if strings.Join(cmd.Args, " ") != strings.Join(want, " ") {
+		t.Fatalf("uploader argv = %v, want %v", cmd.Args, want)
+	}
+	if cmd.SysProcAttr == nil || !cmd.SysProcAttr.Setsid {
+		t.Fatal("the uploader does not start a session of its own")
+	}
+	if cmd.Stdin != nil || cmd.Stdout != nil || cmd.Stderr != nil || cmd.Dir != "/" {
+		t.Fatalf("the uploader inherits stdio or a directory: %+v", cmd)
 	}
 }

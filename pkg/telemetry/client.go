@@ -239,6 +239,12 @@ func (c *Client) Enabled() bool {
 	return c != nil && c.enabled
 }
 
+// Debug reports whether this invocation prints its events to stderr and
+// sends none (HULL_TELEMETRY_DEBUG=1).
+func (c *Client) Debug() bool {
+	return c != nil && c.debug
+}
+
 // Sends reports whether an event of this kind goes out this invocation:
 // telemetry is enabled, and no wrapper sends the event itself.
 func (c *Client) Sends(event string) bool {

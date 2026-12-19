@@ -211,8 +211,15 @@ event to the `outbox/` directory next to `telemetry.json` instead, and hull
 uploads it while the session runs. Whatever is left is uploaded by the next
 brig or hull command. The outbox holds at most 20 events.
 
+hull queues its own `command` event the same way. A command does not wait
+for the network when it exits. It writes the event to the outbox and starts
+`hull telemetry flush`, a process of its own that uploads the queues and
+exits. An event that could not be queued is sent before the command exits.
+
 Both queues hold complete events. Whichever command runs next with telemetry
-on uploads them, whatever its own product or suppress list.
+on starts an upload of them, whatever its own product or suppress list. The
+upload reads the consent answer and the opt-out variables again, so an
+opt-out set for a command also stops the upload that command starts.
 
 A build with no endpoint, such as a dev build, writes nothing to either
 queue. Recording a no empties both.
@@ -278,6 +285,8 @@ third-party analytics service ever receives them. `schema_version`,
 are duplicated as log-record attributes so the collector can route and
 filter without parsing the body. Payloads with a mismatching `checksum`
 are dropped at ingestion. The client sends with a 2 second
-timeout and gives up silently: telemetry can never slow down or break a
-command. Raw events and crash reports are retained for 365 days; only
+timeout and gives up silently: telemetry can never break a command. The
+events of a run (`start`, `end`, `metrics`) are sent by the command itself,
+and a command that exits with one of them in flight waits up to those 2
+seconds for it. Raw events and crash reports are retained for 365 days; only
 aggregate statistics are kept longer.

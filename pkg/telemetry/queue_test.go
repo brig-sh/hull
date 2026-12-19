@@ -239,3 +239,30 @@ func TestDebugModeKeepsTheQueue(t *testing.T) {
 		t.Fatalf("debug mode emptied the queue: %v", files)
 	}
 }
+
+// Pending is how a caller decides to start an uploader. With telemetry off
+// it must be false even with a file in a queue, or an opted-out command
+// would start a process for nothing.
+func TestPendingSeesAQueuedFileOnlyWithTelemetryOn(t *testing.T) {
+	dir := t.TempDir()
+	consentOn(t, dir)
+	c := Init(Config{StoreDir: dir})
+	if c.Pending() {
+		t.Fatal("Pending is true on empty queues")
+	}
+	if c.Queue("command", map[string]string{"command": "exec"}) == "" {
+		t.Fatal("Queue wrote nothing; the rest would assert nothing")
+	}
+	if !c.Pending() {
+		t.Fatal("Pending is false with an event in the outbox")
+	}
+
+	t.Setenv(EnvDoNotTrack, "1")
+	if Init(Config{StoreDir: dir}).Pending() {
+		t.Fatal("Pending is true under DO_NOT_TRACK")
+	}
+	var none *Client
+	if none.Pending() || none.Debug() {
+		t.Fatal("a nil client reports a pending queue or debug mode")
+	}
+}
