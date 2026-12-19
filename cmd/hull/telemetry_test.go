@@ -381,3 +381,58 @@ func TestUploaderRunsFlushInASessionOfItsOwn(t *testing.T) {
 		t.Fatalf("the uploader inherits stdio or a directory: %+v", cmd)
 	}
 }
+
+// A crash report or an event of brig's waits in a queue for the next command.
+// That command must start an upload of it at init, and only then.
+func TestInitStartsAnUploaderOnlyForANonEmptyQueue(t *testing.T) {
+	dir, requests, uploaders := telemetryFixture(t, nil)
+
+	uploadQueued()
+	if n := uploaders.Load(); n != 0 {
+		t.Fatalf("started %d uploaders for empty queues, want 0", n)
+	}
+
+	if telemetryClient.Queue("command", map[string]string{"command": "run"}) == "" {
+		t.Fatal("Queue wrote nothing; the rest would assert nothing")
+	}
+	uploadQueued()
+	if n := uploaders.Load(); n != 1 {
+		t.Fatalf("started %d uploaders for a queued event, want 1", n)
+	}
+
+	// An opted-out command starts none, whatever is on disk.
+	t.Setenv("DO_NOT_TRACK", "1")
+	telemetryClient = telemetry.Init(telemetry.Config{StoreDir: dir, Version: "0.0.0-test"})
+	uploadQueued()
+	if n := uploaders.Load(); n != 1 {
+		t.Fatalf("an opted-out command started an uploader (%d in total, want 1)", n)
+	}
+	if n := requests.Load(); n != 0 {
+		t.Fatalf("init made %d requests to the endpoint, want 0", n)
+	}
+}
+
+// Debug mode prints the queues to the command's own stderr. An uploader has
+// no stderr, so none is started, and nothing is sent or taken off the queue.
+func TestInitInDebugModePrintsTheQueueAndStartsNoUploader(t *testing.T) {
+	dir, requests, uploaders := telemetryFixture(t, nil)
+	if telemetryClient.Queue("command", map[string]string{"command": "run"}) == "" {
+		t.Fatal("Queue wrote nothing; the rest would assert nothing")
+	}
+	t.Setenv(telemetry.EnvDebug, "1")
+	var printed strings.Builder
+	telemetryClient = telemetry.Init(telemetry.Config{StoreDir: dir, Version: "0.0.0-test", Stderr: &printed})
+
+	uploadQueued()
+	telemetryClient.Flush(telemetry.FlushTimeout)
+
+	if !strings.Contains(printed.String(), `"command":"run"`) {
+		t.Errorf("debug mode did not print the queued event: %q", printed.String())
+	}
+	if u, r := uploaders.Load(), requests.Load(); u != 0 || r != 0 {
+		t.Errorf("debug mode started %d uploaders and made %d requests", u, r)
+	}
+	if len(outboxFiles(t, dir)) != 1 {
+		t.Error("debug mode took the event off the queue")
+	}
+}

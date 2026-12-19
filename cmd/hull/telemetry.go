@@ -132,11 +132,21 @@ func initTelemetry(cmd *cli.Command) {
 	if telemetryClient.Enabled() {
 		log.Debug("telemetry enabled")
 	}
-	// Crashes are uploaded on the invocation after they happen, so the
-	// report survives even when the crash killed networking or skipped
-	// every defer. The uploader is a process of its own, so that neither
-	// init nor the exit path waits for it. Debug mode prints the queues
-	// to this invocation's stderr, which the uploader does not have.
+	uploadQueued()
+}
+
+// uploadQueued starts the upload of what earlier commands left in the queues.
+//
+// Crashes are uploaded on the invocation after they happen, so the report
+// survives even when the crash killed networking or skipped every defer. The
+// uploader is a process of its own, so that neither init nor the exit path
+// waits for it. Debug mode prints the queues to this invocation's stderr,
+// which the uploader does not have.
+//
+// It does not wait for the exit of the command, which can be hours away for
+// a run. A command that then queues its own event starts a second uploader
+// when it exits. The two claim each file by rename, so none is sent twice.
+func uploadQueued() {
 	if telemetryClient.Debug() {
 		telemetryClient.UploadPendingAsync()
 	} else if telemetryClient.Pending() {
