@@ -594,15 +594,24 @@ ways:
     does not hold that address, leaves the guest with no route and no DNS,
     and nothing reports it.
   - hvi connects to the gateway's socket as the instance's user, which
-    takes write permission on the socket. A gateway's socket is its owner's,
-    with the owner's umask, so an image that runs as a user other than root
-    is, as a rule, refused it, and its guest boots with no network: under a
-    rootless daemon such a user maps to a subordinate ID, and under a
-    rootful one it is a host user other than the gateway's. hull warns when
-    the socket's owner, group and mode leave hvi's user no write
-    permission, as that user maps to the host under the daemon hull finds,
-    leaving out supplementary groups. urunc logs a warning when hvi's user
-    cannot write to it.
+    takes write permission on the socket, and exits when it has none. When
+    the image runs as a user other than root, `hull run` adds one entry to
+    the socket's ACL that lets that one host user write. Under a rootful
+    daemon it is the image's uid itself, and under a rootless one the
+    subordinate ID rootlesskit maps the uid to. The entry stays until the
+    gateway removes its socket. Any process of that host user that can reach
+    the socket's path can join the gateway's network too, so keep the socket
+    in a directory only its owner can enter, as brig does. hull warns, and
+    the guest is unlikely to boot, when it cannot add the entry: on a
+    filesystem without ACLs, or on a socket another user owns.
+  - hvi opens `/dev/kvm` as the instance's user too. Under a rootful daemon
+    urunc makes the monitor a device of its own. Under a rootless one it can
+    only bind the host's, which Ubuntu keeps to the `kvm` group, so
+    an image whose user is not root does not boot there unless the host lets
+    the mapped user open the device. hull warns and names the host uid. The
+    brig bundle's `brig-ctl rootless --open-devices` opens it to every user
+    of the host. A `setfacl` by hand may not last, since udev can set the
+    device's permissions again.
   - Those annotations are host keys, as `bootKernel` is: an image cannot
     set them. Nor can `--annotation`: `--gateway-sock` and
     `--gateway-cidr` set them, after the checks above.
