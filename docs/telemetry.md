@@ -131,13 +131,15 @@ All events share a common envelope:
 
 ### `start` events
 
-Emitted when a VMM launch is attempted.
+Emitted when a VMM launch is attempted. It describes the host-side
+process only. `boot: ok` means the VMM process spawned. It says nothing
+about whether the guest came up.
 
 | field | example | notes |
 |---|---|---|
 | `backend` | `qemu` / `vz` / `hvi` | the VMM backend used |
 | `backend_source` | `default` | `flag`, `annotation` or `default` |
-| `boot` | `ok` / `fail` | whether the VMM process started |
+| `boot` | `ok` / `fail` | whether the VMM process started (`fail`: the spawn itself failed) |
 
 ### `end` events
 
