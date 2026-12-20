@@ -429,6 +429,9 @@ these differences:
   stop and rm read the exec process's FIFOs and throw away what they read,
   so that the shim can delete it. `hull rm` without `--force` refuses a
   running instance and leaves its exec processes alone.
+- hull killed before it has opened its ends of the FIFOs leaves the shim
+  waiting for them inside the exec's start. Stop and rm open them, and then
+  end that exec as any other.
 - An exec process whose start has not returned within 5 seconds is left
   running. The shim answers nothing about an exec process while it starts
   it, and under urunc a start waits for the guest's agent, for up to 30

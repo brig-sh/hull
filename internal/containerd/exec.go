@@ -315,7 +315,7 @@ func endExecs(ctx context.Context, task client.Task, fifoDir string, grace time.
 			return err
 		}
 		for _, id := range ids {
-			err = endExec(ctx, task, id, grace)
+			err = endExec(ctx, task, fifoDir, id, grace)
 			if errors.Is(err, errExecStarting) {
 				left = true
 				continue
@@ -349,16 +349,27 @@ func endExecs(ctx context.Context, task client.Task, fifoDir string, grace time.
 // the runc shim), and with no reader the copy cannot finish. A `hull exec`
 // still waiting loses what the attach reads.
 //
-// An exec whose start has not returned within grace is left alone, and
+// A hull killed before it has opened its ends of the FIFOs leaves the shim
+// waiting for them inside the exec's start, for up to 30 seconds. So both
+// ends of each FIFO are held open while the shim is asked about the exec,
+// which lets the start return.
+//
+// An exec whose start has still not returned within grace is left alone, and
 // endExec returns errExecStarting. The shim answers nothing about an exec
 // while it starts it, and under urunc the start waits for the guest's
 // agent, for up to 30 seconds while the guest boots. Ending the instance
 // ends such an exec anyway, since the agent it waits for goes with the VM.
-func endExec(ctx context.Context, task client.Task, id string, grace time.Duration) error {
+func endExec(ctx context.Context, task client.Task, fifoDir, id string, grace time.Duration) error {
+	release := holdFIFOs(fifoDir, id)
 	loadCtx, cancelLoad := context.WithTimeout(ctx, grace)
 	p, err := task.LoadProcess(loadCtx, id, cio.NewAttach(cio.WithStreams(nil, io.Discard, io.Discard)))
-	starting := err != nil && loadCtx.Err() != nil && ctx.Err() == nil
+	// The daemon keeps the deadline too, and its answer that the deadline
+	// passed can arrive before loadCtx's own timer has fired.
+	starting := err != nil && ctx.Err() == nil && (loadCtx.Err() != nil || errdefs.IsDeadlineExceeded(err))
 	cancelLoad()
+	// The attach has its own readers by now, and ends them at the end of the
+	// output, which a writer held open here would put off.
+	release()
 	if starting {
 		return errExecStarting
 	}
@@ -436,6 +447,32 @@ func stopCopying(pio cio.IO) {
 	pio.Wait()
 }
 
+// holdFIFOs opens both ends of each FIFO of the exec id in dir, an instance's
+// ExecFIFODir, and returns what closes them. An open for reading and writing
+// does not wait for the other end on Linux, and it satisfies whoever does. A
+// FIFO that cannot be opened is skipped: the exec may be gone, and the shim's
+// answer about it says so.
+func holdFIFOs(dir, id string) (release func()) {
+	var held []*os.File
+	for _, suffix := range fifoSuffixes {
+		paths, _ := filepath.Glob(filepath.Join(dir, "*", id+suffix))
+		for _, path := range paths {
+			f, err := os.OpenFile(path, os.O_RDWR|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+			if err == nil {
+				held = append(held, f)
+			}
+		}
+	}
+	return func() {
+		for _, f := range held {
+			_ = f.Close()
+		}
+	}
+}
+
+// fifoSuffixes are what cio adds to an exec's ID to name its FIFOs.
+var fifoSuffixes = []string{"-stdin", "-stdout", "-stderr"}
+
 // fifoExecIDs returns the IDs of the execs whose FIFOs are in dir. cio makes
 // each exec's FIFOs in a directory of their own inside dir, named after the
 // exec ID with -stdin, -stdout or -stderr after it. A dir that does not
@@ -463,7 +500,7 @@ func fifoExecIDs(dir string) ([]string, error) {
 			return nil, fmt.Errorf("read the exec FIFO directory: %w", err)
 		}
 		for _, fifo := range fifos {
-			for _, suffix := range []string{"-stdin", "-stdout", "-stderr"} {
+			for _, suffix := range fifoSuffixes {
 				id, ok := strings.CutSuffix(fifo.Name(), suffix)
 				if ok && !slices.Contains(ids, id) {
 					ids = append(ids, id)
