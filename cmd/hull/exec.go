@@ -85,6 +85,11 @@ func execInstance(_ context.Context, cmd *cli.Command) error {
 		return fmt.Errorf("cannot reach guest agent at %s (instance started without agent transport, or image lacks /urunit-agent): %w", sockPath, err)
 	}
 	defer func() { _ = conn.Close() }()
+	// The dial reaches the VMM, which accepts before the guest agent
+	// listens. Without a ping, a session opened then waits forever.
+	if err := pingAgent(conn, execHandshakeTimeout); err != nil {
+		return fmt.Errorf("guest agent at %s is not answering (it may still be starting): %w", sockPath, err)
+	}
 
 	// While this exec session is attached, sample the VM it belongs to.
 	// This is how a detached VM (a wrapped agent sandbox) reports metrics:
@@ -202,6 +207,9 @@ func execInstance(_ context.Context, cmd *cli.Command) error {
 		if rerr != nil {
 			restoreTerminal(origTermios)
 			return fmt.Errorf("connection to guest agent lost: %w", rerr)
+		}
+		if f.Stream != stream {
+			continue
 		}
 		switch f.Type {
 		case agentproto.TypeStdout:

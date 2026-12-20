@@ -137,6 +137,10 @@ needs readiness, poll for it:
 until hull exec "$ID" /bin/true 2>/dev/null; do sleep 0.2; done
 ```
 
+Each `hull exec` pings the guest agent before it starts the command. When the
+agent does not answer within 5 seconds, `exec` fails and the loop above tries
+again.
+
 With `--detach` and NAT networking, `--wait-ip` makes hull wait for the DHCP
 lease and record the address before returning. That is an address, not
 readiness either.
