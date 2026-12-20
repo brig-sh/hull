@@ -33,7 +33,7 @@ import (
 )
 
 // execUserUsage is the help of exec's --user. urunc hands the guest only a
-// uid and a gid, and the names in the image's /etc/passwd are not read; see
+// uid and a gid, and hull does not read the guest's /etc/passwd; see
 // numericUser in internal/containerd.
 const execUserUsage = "run as this guest user (uid, uid:gid, or root); default: the instance's user"
 
