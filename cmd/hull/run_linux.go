@@ -245,8 +245,12 @@ func runInstance(ctx context.Context, cmd *cli.Command) error {
 		if err != nil {
 			return err
 		}
-		warnGatewayUser(cmd.ErrWriter, image.Config, annotations[containerd.NetSocketAnnotation],
-			containerd.RootlessKitStateDir() != "")
+		uid, _, err := containerd.ImageUser(image.Config)
+		if err != nil {
+			return fmt.Errorf("the image runs as user %q: %w", image.Config.User, err)
+		}
+		admitMonitor(cmd.ErrWriter, uid, annotations[containerd.NetSocketAnnotation],
+			containerd.RootlessKitStateDir())
 	}
 	err = absBootFiles(annotations)
 	if err != nil {
