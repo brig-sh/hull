@@ -203,7 +203,7 @@ func refuseUnroutedTypes(h *tar.Header) (bool, error) {
 // checkpoint/restore in e2e. Whatever it contributes is load-bearing, so it
 // stays until that is understood -- but it stays filtered.
 func unpackLayer(layer v1.Layer, rootfsDir string, index int, p *Progress) error {
-	rc, err := layer.Uncompressed()
+	rc, err := uncompressedLayer(layer)
 	if err != nil {
 		return fmt.Errorf("failed to get layer content: %w", err)
 	}
@@ -287,7 +287,7 @@ func unpackLayer(layer v1.Layer, rootfsDir string, index int, p *Progress) error
 		}
 	}
 
-	rc2, rerr := layer.Uncompressed()
+	rc2, rerr := uncompressedLayer(layer)
 	if rerr != nil {
 		return fmt.Errorf("failed to reopen layer: %w", rerr)
 	}
@@ -682,7 +682,27 @@ func extractTar(r io.Reader, rootfsDir string, only func(*tar.Header) bool) erro
 		// The mode each directory entry asked for, applied once the layer is
 		// through rather than as the entry is read: see applyDirModes.
 		dirModes = map[string]int64{}
+		// The directories this layer has made sure of, so a directory with
+		// many files is created once. An entry that can turn a directory
+		// into something else empties it: see forgetDirs.
+		ensured = map[string]bool{}
 	)
+	ensureDir := func(dir string) error {
+		if ensured[dir] {
+			return nil
+		}
+		if err := mkdirAllInRoot(root, dir, 0755); err != nil {
+			return err
+		}
+		for d := dir; d != "." && d != string(os.PathSeparator) && !ensured[d]; d = filepath.Dir(d) {
+			ensured[d] = true
+		}
+		return nil
+	}
+	// forgetDirs is called before an entry that removes or links a path. It
+	// may replace a directory this layer made sure of, and every entry after
+	// it then checks again.
+	forgetDirs := func() { clear(ensured) }
 
 	for {
 		header, err := tr.Next()
@@ -728,6 +748,7 @@ func extractTar(r io.Reader, rootfsDir string, only func(*tar.Header) bool) erro
 		// <name>, and a ".wh..wh..opq" entry empties the directory it
 		// appears in (the layer then re-populates it).
 		if base := filepath.Base(name); strings.HasPrefix(base, ".wh.") {
+			forgetDirs()
 			dir := filepath.Dir(name)
 			if base == ".wh..wh..opq" {
 				names, rerr := rootDirNames(root, dir)
@@ -767,7 +788,7 @@ func extractTar(r io.Reader, rootfsDir string, only func(*tar.Header) bool) erro
 		// way: what comes back from the kernel there is a bare "file exists",
 		// which says nothing about which entry asked or why it was refused.
 		if parent := filepath.Dir(name); parent != "." {
-			if err := mkdirAllInRoot(root, parent, 0755); err != nil {
+			if err := ensureDir(parent); err != nil {
 				return fmt.Errorf("failed to create parent directory %s for %s: %w",
 					parent, header.Name, err)
 			}
@@ -806,7 +827,7 @@ func extractTar(r io.Reader, rootfsDir string, only func(*tar.Header) bool) erro
 			// which is why this went unnoticed until vz and qemu -- which
 			// report the host mode straight through -- were the backends in
 			// use.
-			if err := mkdirAllInRoot(root, name, 0755); err != nil {
+			if err := ensureDir(name); err != nil {
 				return fmt.Errorf("failed to create directory %s: %w", name, err)
 			}
 			dirModes[name] = header.Mode
@@ -818,12 +839,20 @@ func extractTar(r io.Reader, rootfsDir string, only func(*tar.Header) bool) erro
 			// earlier one wrote read-only (/usr/lib/udev/hwdb.bin is one), and
 			// macOS enforces the mode bits against the owner too, so opening
 			// it for write fails with EACCES and loses the whole pull.
-			if err := removeForReplace(root, name); err != nil {
-				return fmt.Errorf("failed to replace file %s: %w", name, err)
-			}
-			file, err := createForWrite(root, name)
+			//
+			// Most entries name nothing yet, and an exclusive create is then
+			// one walk where removing and creating are two. Anything already
+			// there, or a parent that refuses the create, takes the full path.
+			file, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0666)
 			if err != nil {
-				return fmt.Errorf("failed to create file %s: %w", name, err)
+				forgetDirs()
+				if err := removeForReplace(root, name); err != nil {
+					return fmt.Errorf("failed to replace file %s: %w", name, err)
+				}
+				file, err = createForWrite(root, name)
+				if err != nil {
+					return fmt.Errorf("failed to create file %s: %w", name, err)
+				}
 			}
 
 			// Bounded rather than a straight io.Copy: see layerByteCap. The
@@ -868,6 +897,7 @@ func extractTar(r io.Reader, rootfsDir string, only func(*tar.Header) bool) erro
 			// one. The containment is on the other side: any later entry that
 			// tries to walk through this link is resolved by root, and stops
 			// at the rootfs boundary whatever the link says.
+			forgetDirs()
 			if err := removeAllInRoot(root, name); err != nil {
 				return fmt.Errorf("failed to remove existing symlink %s: %w", name, err)
 			}
@@ -901,6 +931,7 @@ func extractTar(r io.Reader, rootfsDir string, only func(*tar.Header) bool) erro
 			// Lstat through root closes that: it reports the link itself
 			// rather than what it points at, and a hard link to a symlink is
 			// vanishingly rare in a real image, so refusing it costs nothing.
+			forgetDirs()
 			source, err := archiveName(header.Linkname)
 			if err != nil {
 				return fmt.Errorf("refusing hard link %s -> %q: %w", name, header.Linkname, err)
