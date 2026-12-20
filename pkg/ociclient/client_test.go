@@ -515,6 +515,8 @@ func TestPullKeepsAnImageAnInstanceStartedOnDuringThePull(t *testing.T) {
 	}
 
 	before := time.Now()
+	// The hook is the layer's download, which the blob store would skip.
+	forgetBlobs(t, s)
 	if _, err := c.Pull(context.Background(), ref); err != nil {
 		t.Fatalf("second Pull: %v", err)
 	}
@@ -602,6 +604,8 @@ func TestPullKeepsTheImageAnotherPullPublishedDuringIt(t *testing.T) {
 	}
 	digest.Store(&first.Digest)
 
+	// The hook is the layer's download, which the blob store would skip.
+	forgetBlobs(t, s)
 	if _, err := c.Pull(context.Background(), ref); err != nil {
 		t.Fatalf("second Pull: %v", err)
 	}
@@ -771,6 +775,8 @@ func TestPullDoesNotRecreateAnImageRemovedAfterItKeptIt(t *testing.T) {
 	}
 	digest.Store(&first.Digest)
 
+	// The hook is the layer's download, which the blob store would skip.
+	forgetBlobs(t, s)
 	_, err = c.Pull(context.Background(), ref)
 	if !removed.Load() {
 		t.Fatal("precondition: the pull did not keep another pull's image")
@@ -899,5 +905,14 @@ func TestPullFailureCleansUpReadOnlyStagingDir(t *testing.T) {
 		t.Fatal(err)
 	} else if len(leftovers) != 0 {
 		t.Errorf("failed pull left read-only staging dirs behind: %v", leftovers)
+	}
+}
+
+// forgetBlobs empties the store's blob directory, so the next pull downloads
+// its layers again. Tests that act in the middle of a pull hook that download.
+func forgetBlobs(t *testing.T, s *store.Store) {
+	t.Helper()
+	if err := os.RemoveAll(filepath.Join(s.RootDir(), "blobs")); err != nil {
+		t.Fatal(err)
 	}
 }

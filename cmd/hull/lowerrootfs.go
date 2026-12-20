@@ -26,13 +26,14 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/brig-sh/hull/pkg/ociclient"
 	"golang.org/x/sys/unix"
 )
 
 const (
 	// lowerRootfsName is the read-only ext4 image of an image's rootfs,
 	// kept beside it in the store and shared by every instance of the image.
-	lowerRootfsName = "rootfs.ext4"
+	lowerRootfsName = ociclient.LowerRootfsName
 	// unpackSchemaStamp is the file the unpack writes last into an image
 	// directory (store.WriteUnpackSchema). A lower older than it was built
 	// from a rootfs that has since been rewritten.
