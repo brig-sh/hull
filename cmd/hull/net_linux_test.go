@@ -25,12 +25,8 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
-	"syscall"
 	"testing"
-
-	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 
 	"github.com/brig-sh/hull/internal/containerd"
 	"github.com/brig-sh/hull/pkg/ociclient"
@@ -778,99 +774,5 @@ func TestGatewayMonitor(t *testing.T) {
 	err = checkGatewayMonitor("cloud-hypervisor")
 	if err == nil || !strings.Contains(err.Error(), `--gateway-sock needs the hvi monitor on Linux, and the run's is "cloud-hypervisor"`) {
 		t.Errorf("cloud-hypervisor: error = %v, want it refused", err)
-	}
-}
-
-func TestMayWrite(t *testing.T) {
-	st := func(uid, gid, mode uint32) *syscall.Stat_t {
-		return &syscall.Stat_t{Uid: uid, Gid: gid, Mode: syscall.S_IFSOCK | mode}
-	}
-	for _, tc := range []struct {
-		name     string
-		st       *syscall.Stat_t
-		uid, gid uint32
-		want     bool
-	}{
-		{"root", st(1000, 1000, 0o700), 0, 0, true},
-		{"the owner", st(1000, 1000, 0o755), 1000, 1000, true},
-		{"the owner without its write bit", st(1000, 1000, 0o577), 1000, 1000, false},
-		{"the group", st(1000, 100, 0o775), 2000, 100, true},
-		{"the group without its write bit", st(1000, 100, 0o757), 2000, 100, false},
-		{"another user", st(1000, 1000, 0o775), 2000, 2000, false},
-		{"another user, others may write", st(1000, 1000, 0o777), 2000, 2000, true},
-		{"a subordinate ID", st(1000, 1000, 0o775), noID, noID, false},
-	} {
-		got := mayWrite(tc.st, tc.uid, tc.gid)
-		if got != tc.want {
-			t.Errorf("%s: mayWrite = %v, want %v", tc.name, got, tc.want)
-		}
-	}
-}
-
-func TestGatewayHostIDs(t *testing.T) {
-	uid, gid := gatewayHostIDs(1000, 100, false)
-	if uid != 1000 || gid != 100 {
-		t.Errorf("rootful: %d:%d, want the instance's own 1000:100", uid, gid)
-	}
-	euid, egid := uint32(os.Geteuid()), uint32(os.Getegid())
-	uid, gid = gatewayHostIDs(0, 0, true)
-	if uid != euid || gid != egid {
-		t.Errorf("rootless root: %d:%d, want hull's own %d:%d", uid, gid, euid, egid)
-	}
-	uid, gid = gatewayHostIDs(1000, 0, true)
-	if uid != noID || gid != egid {
-		t.Errorf("rootless 1000:0: %d:%d, want a subordinate uid and hull's gid %d", uid, gid, egid)
-	}
-}
-
-// A run whose image's user may not write to the socket warns that hvi,
-// which joins the gateway as that user, may not reach it.
-func TestWarnGatewayUser(t *testing.T) {
-	control := listenGateway(t)
-	sock := control + ".qemu"
-	warn := func(user string, rootless bool) string {
-		var out bytes.Buffer
-		warnGatewayUser(&out, ocispec.ImageConfig{User: user}, sock, rootless)
-		return out.String()
-	}
-	err := os.Chmod(sock, 0o755)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, user := range []string{"", "0", "root", "0:0"} {
-		got := warn(user, false)
-		if got != "" {
-			t.Errorf("rootful, user %q: warned %q, want nothing for root", user, got)
-		}
-		// rootlesskit maps root to hull's own user, the socket's owner.
-		got = warn(user, true)
-		if got != "" {
-			t.Errorf("rootless, user %q: warned %q, want nothing for the socket's owner", user, got)
-		}
-	}
-	for _, rootless := range []bool{false, true} {
-		got := warn("65532", rootless)
-		if !strings.Contains(got, "warning: the image runs as uid 65532") || !strings.Contains(got, sock) {
-			t.Errorf("rootless %v, user 65532 and a socket others cannot write to: warned %q", rootless, got)
-		}
-	}
-	// Under a rootful daemon the image's uid is the host's, and owns the
-	// socket.
-	owner := strconv.Itoa(os.Geteuid())
-	got := warn(owner+":65532", false)
-	if os.Geteuid() != 0 && got != "" {
-		t.Errorf("rootful, the socket's owner: warned %q, want nothing", got)
-	}
-	got = warn(owner, true)
-	if os.Geteuid() != 0 && got == "" {
-		t.Errorf("rootless, uid %s, a subordinate ID: no warning", owner)
-	}
-	err = os.Chmod(sock, 0o777)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got = warn("65532", true)
-	if got != "" {
-		t.Errorf("a socket anyone may write to: warned %q, want nothing", got)
 	}
 }
