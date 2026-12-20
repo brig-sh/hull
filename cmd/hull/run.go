@@ -30,6 +30,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -2721,6 +2722,14 @@ func launchVMM(ctx context.Context, cmd *cli.Command, s *store.Store, state *sto
 		}
 	}
 
+	// Record the boot time of a foreground run: the moment the guest agent
+	// first answers. A detached run returns below and has no process left
+	// to probe from. A restore resumes a guest and does not boot one.
+	var probe *readyProbe
+	if !detach && !slices.Contains(cmdArgs, "--restore") {
+		probe = startReadyProbe(s, state.ID, state.StartTime)
+	}
+
 	if detach && ctx.Err() == nil {
 		// Print instance ID and return
 		fmt.Println(state.ID)
@@ -2745,6 +2754,9 @@ func launchVMM(ctx context.Context, cmd *cli.Command, s *store.Store, state *sto
 	defer stopMetrics()
 
 	finish := func(waitErr error) (bool, error) {
+		if ms, ok := probe.stop(); ok {
+			state.ReadyMs = ms
+		}
 		state.Status = "stopped"
 		state.PID = 0
 		if state.ExitedAt.IsZero() {
