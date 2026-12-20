@@ -26,7 +26,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/containerd/containerd/v2/client"
@@ -162,6 +161,8 @@ type RunImage struct {
 	// Urunc holds the urunc annotations the image declares, without the
 	// keys that name host paths.
 	Urunc map[string]string
+	// User is the user the image's USER names; see imageUser.
+	User User
 }
 
 // LoadRunImage reads the config and the urunc annotations of img, for the
@@ -171,7 +172,8 @@ type RunImage struct {
 // the image's snapshot in this process to look up the user and groups in
 // /etc/passwd and /etc/group. That fails for a client outside a rootless
 // daemon's user and mount namespaces, and for an ordinary user against a
-// daemon run as root, whose snapshots only root can open.
+// daemon run as root, whose snapshots only root can open. imageUser reads
+// the two files from the image's layers instead, when its USER is a name.
 func LoadRunImage(ctx context.Context, img client.Image) (RunImage, error) {
 	spec, err := img.Spec(ctx)
 	if err != nil {
@@ -181,10 +183,15 @@ func LoadRunImage(ctx context.Context, img client.Image) (RunImage, error) {
 	if err != nil {
 		return RunImage{}, fmt.Errorf("read the manifest of %s: %w", img.Name(), err)
 	}
+	user, err := imageUser(ctx, img, spec.Config)
+	if err != nil {
+		return RunImage{}, fmt.Errorf("%s runs as user %q: %w", img.Name(), spec.Config.User, err)
+	}
 	return RunImage{
 		Image:  img,
 		Config: spec.Config,
 		Urunc:  imageUrunc(manifest.Annotations, spec.Config.Labels),
+		User:   user,
 	}, nil
 }
 
@@ -548,7 +555,7 @@ func newContainer(ctx context.Context, c *client.Client, image RunImage, cfg Run
 		// run sets replaces the image's instead of following it.
 		oci.WithEnv(cfg.Env),
 		oci.WithProcessCwd(process.Cwd),
-		oci.WithUIDGID(process.User.UID, process.User.GID),
+		oci.WithUIDGID(image.User.UID, image.User.GID),
 		oci.WithAnnotations(annotations),
 		// urunc reads a spec with no linux.seccomp as an unconfined
 		// container and starts the monitor without its own syscall filter:
@@ -740,7 +747,6 @@ func unpack(ctx context.Context, img client.Image, snapshotter string) error {
 type process struct {
 	Args []string
 	Cwd  string
-	User struct{ UID, GID uint32 }
 }
 
 // processFromImage applies a run's command to an image's config, with
@@ -766,57 +772,44 @@ func processFromImage(config ocispec.ImageConfig, args []string) (process, error
 	if p.Cwd == "" {
 		p.Cwd = "/"
 	}
-	uid, gid, err := numericUser(config.User)
-	if err != nil {
-		return process{}, fmt.Errorf("the image runs as user %q: %w", config.User, err)
-	}
-	p.User.UID, p.User.GID = uid, gid
 	return p, nil
 }
 
-// ImageUser returns the uid and gid an instance of an image with config
-// runs as, by the rules CreateInstance applies.
-func ImageUser(config ocispec.ImageConfig) (uid, gid uint32, err error) {
-	return numericUser(config.User)
-}
+// errNamedUser is what numericUser's error matches for a user it cannot take
+// because it has a name in it.
+var errNamedUser = errors.New("neither root nor a numeric ID")
 
 // numericUser parses a user, an image's USER or the one hull exec is asked
-// to run as, as uid[:gid]. A name needs the image's /etc/passwd or
-// /etc/group, which are in its snapshot, and hull reads no snapshot (see
-// LoadRunImage), so a name other than root is refused rather than run as
-// root. A uid with no gid runs with gid 0, as docker runs a uid that
-// /etc/passwd does not list; docker would take a listed user's primary
-// group from there. macOS hull reads /etc/passwd from the unpacked root
-// filesystem, so it takes a listed uid's group from there too, and gives
-// an unlisted uid its own value as its gid (resolveImageUser in
-// pkg/ociclient).
-func numericUser(user string) (uid, gid uint32, err error) {
+// to run as, as uid[:gid], and refuses a name other than root with
+// errNamedUser. hull run then looks an image's USER up in the image; see
+// imageUser. hull exec does not: what it could read is the image's
+// /etc/passwd, and the guest may have changed its own since it booted.
+//
+// A uid with no gid runs with gid 0, as docker runs a uid that /etc/passwd
+// does not list; docker would take a listed user's primary group from there.
+// macOS hull reads /etc/passwd from the unpacked root filesystem, so it
+// takes a listed uid's group from there too, and gives an unlisted uid its
+// own value as its gid (resolveImageUser in pkg/ociclient).
+func numericUser(user string) (User, error) {
 	if user == "" {
-		return 0, 0, nil
+		return User{}, nil
 	}
 	name, group, _ := strings.Cut(user, ":")
-	uid, err = userID(name, "root")
-	if err != nil {
-		return 0, 0, err
+	uid, err := userID(name)
+	if err != nil || group == "" {
+		return User{UID: uid}, err
 	}
-	if group == "" {
-		return uid, 0, nil
-	}
-	gid, err = userID(group, "root")
-	if err != nil {
-		return 0, 0, err
-	}
-	return uid, gid, nil
+	gid, err := userID(group)
+	return User{UID: uid, GID: gid}, err
 }
 
-func userID(s, rootName string) (uint32, error) {
-	if s == rootName {
+func userID(s string) (uint32, error) {
+	if s == "root" {
 		return 0, nil
 	}
-	id, err := strconv.ParseUint(s, 10, 32)
+	id, err := parseID(s)
 	if err != nil {
-		return 0, fmt.Errorf("hull on Linux takes only a numeric uid and gid, or root, "+
-			"since resolving %q would mean reading the image's files", s)
+		return 0, fmt.Errorf("%q is %w", s, errNamedUser)
 	}
-	return uint32(id), nil
+	return id, nil
 }

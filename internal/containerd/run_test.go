@@ -108,13 +108,13 @@ func TestUruncAnnotations(t *testing.T) {
 }
 
 func TestProcessFromImage(t *testing.T) {
-	config := ocispec.ImageConfig{Entrypoint: []string{"/init"}, Cmd: []string{"serve"}, User: "1000:100"}
+	config := ocispec.ImageConfig{Entrypoint: []string{"/init"}, Cmd: []string{"serve"}}
 	p, err := processFromImage(config, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(p.Args, []string{"/init", "serve"}) || p.Cwd != "/" || p.User.UID != 1000 || p.User.GID != 100 {
-		t.Errorf("process = %+v, want /init serve in / as 1000:100", p)
+	if !reflect.DeepEqual(p.Args, []string{"/init", "serve"}) || p.Cwd != "/" {
+		t.Errorf("process = %+v, want /init serve in /", p)
 	}
 	p, err = processFromImage(config, []string{"sleep", "1"})
 	if err != nil || !reflect.DeepEqual(p.Args, []string{"/init", "sleep", "1"}) {
@@ -138,14 +138,14 @@ func TestNumericUser(t *testing.T) {
 		{"1000:1000", 1000, 1000},
 		{"root:5", 0, 5},
 	} {
-		uid, gid, err := numericUser(tc.user)
-		if err != nil || uid != tc.uid || gid != tc.gid {
-			t.Errorf("numericUser(%q) = %d, %d, %v; want %d, %d", tc.user, uid, gid, err, tc.uid, tc.gid)
+		got, err := numericUser(tc.user)
+		if err != nil || got.UID != tc.uid || got.GID != tc.gid {
+			t.Errorf("numericUser(%q) = %+v, %v; want %d, %d", tc.user, got, err, tc.uid, tc.gid)
 		}
 	}
-	for _, user := range []string{"nobody", "1000:staff", "-1"} {
-		_, _, err := numericUser(user)
-		if err == nil || !strings.Contains(err.Error(), "numeric") {
+	for _, user := range []string{"nobody", "1000:staff", "-1", "4294967295", ":5"} {
+		_, err := numericUser(user)
+		if !errors.Is(err, errNamedUser) {
 			t.Errorf("numericUser(%q): error = %v, want a refusal", user, err)
 		}
 	}
