@@ -150,11 +150,17 @@ func (c *Client) PullPlatform(ctx context.Context, ref, platformStr string) (*Pu
 	}
 
 	var totalSize int64
+	layerDigests := make([]string, 0, len(layers))
 	for _, layer := range layers {
 		size, err := layer.Size()
 		if err == nil {
 			totalSize += size
 		}
+		d, err := layer.Digest()
+		if err != nil {
+			return nil, fmt.Errorf("failed to read a layer digest: %w", err)
+		}
+		layerDigests = append(layerDigests, d.String())
 	}
 
 	// Extract labels and convert to map
@@ -173,6 +179,7 @@ func (c *Client) PullPlatform(ctx context.Context, ref, platformStr string) (*Pu
 		Size:        totalSize,
 		Platform:    platformStr,
 		IndexDigest: indexDigest,
+		Layers:      layerDigests,
 	}
 	c.keepIndexDigest(metadata)
 
