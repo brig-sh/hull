@@ -111,3 +111,41 @@ func TestDeleteBlobRefusesAPath(t *testing.T) {
 		}
 	}
 }
+
+// A pull that reuses a blob after prune listed it keeps it: the delete checks
+// the time again under the store lock, and the space is not counted.
+func TestPruneKeepsABlobAPullReusedAfterTheListing(t *testing.T) {
+	s := newCacheTestStore(t)
+	name := hexOf('f')
+	path := putBlob(t, s, name, 2*time.Hour)
+
+	targets, err := pruneTargets(s, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(targets) != 1 || !targets[0].blob {
+		t.Fatalf("pruneTargets = %+v, want the one blob", targets)
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if have, err := s.ReuseBlob(name, fi.Size()); !have || err != nil {
+		t.Fatalf("ReuseBlob = %v, %v; want true, nil", have, err)
+	}
+
+	var out bytes.Buffer
+	reclaimed, err := removePruneTargets(&out, s, targets, false)
+	if err != nil {
+		t.Fatalf("removePruneTargets: %v\n%s", err, out.String())
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Errorf("the reused blob was removed: %v", err)
+	}
+	if reclaimed != 0 {
+		t.Errorf("reclaimed = %d, want 0", reclaimed)
+	}
+	if !strings.Contains(out.String(), "Left blobs/sha256/"+name+" alone") {
+		t.Errorf("the output does not say the blob was kept:\n%s", out.String())
+	}
+}

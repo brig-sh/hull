@@ -141,6 +141,11 @@ func removePruneTargets(w io.Writer, s *store.Store, targets []pruneTarget, dryR
 		} else {
 			rmErr = s.DeleteImage(t.name)
 		}
+		if errors.Is(rmErr, store.ErrBlobInUse) {
+			// A pull reused it between the listing and now.
+			_, _ = fmt.Fprintf(w, "Left %s alone (a pull used it)\n", t.describe())
+			continue
+		}
 		if errors.Is(rmErr, store.ErrStagingInUse) {
 			// A pull started using it between the listing and now. Not a
 			// failure: it is exactly what the listing would have skipped.

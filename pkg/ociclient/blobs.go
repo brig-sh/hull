@@ -157,13 +157,11 @@ func (c *Client) storedBlob(l v1.Layer) (v1.Layer, bool, error) {
 	if err != nil {
 		return nil, false, err
 	}
-	fi, err := os.Lstat(path)
-	have := err == nil && fi.Mode().IsRegular() && fi.Size() == size
-	if have {
-		// A pull reads the blob again for the lower after this, before its
-		// image record names it. The time is what keeps prune off it.
-		now := time.Now()
-		_ = os.Chtimes(path, now, now)
+	// A pull reads the blob again for the lower after this, before its image
+	// record names it. The time ReuseBlob sets is what keeps prune off it.
+	have, err := c.store.ReuseBlob(digest.Hex, size)
+	if err != nil {
+		return nil, false, err
 	}
 	return bl, have, nil
 }
