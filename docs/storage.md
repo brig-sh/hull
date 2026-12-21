@@ -130,6 +130,9 @@ instance keeps a bare symlink into the cache and loses its root filesystem,
 while the 9pfs, virtiofs-copy, `hvi` clone and block modes hold their own copy
 and are unaffected. Restore reads the instance directory, not the cache.
 
+`rmi` does not remove the image's layers from `blobs/sha256/`, since another
+image may use them. The next `hull prune` removes the ones no image uses.
+
 #### `hull prune`
 
 ```bash
@@ -147,7 +150,7 @@ Without `--all`, prune removes only what no run could ever choose:
 | an image with no `rootfs/`, or one stamped with an older unpack schema | it satisfies no cache lookup; the next run re-pulls it |
 | an image directory whose `image.json` cannot be read | invisible to `hull images`, and to everything else |
 | a digest superseded by a later **complete** pull of the same reference and platform | `hull run` already resolves that group to the newest complete entry. A run that pins the older digest re-pulls it |
-| a blob in `blobs/sha256/` that no image prune keeps names, or a layer download that never finished | the next pull that needs the layer downloads it again. A blob touched in the last hour is kept, since a pull in progress reads its blobs before its image record names them |
+| a blob in `blobs/sha256/` that no image prune keeps names, or a layer download that never finished | the next pull that needs the layer downloads it again. A blob touched in the last hour is kept, since a pull in progress reads its blobs before its image record names them. The age is checked again right before the delete, so a pull that reuses a listed blob keeps it |
 
 With `--all` it also removes every image no instance refers to, which is the
 whole cache on a machine with nothing running. Nothing prune removes is

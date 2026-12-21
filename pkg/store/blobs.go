@@ -15,6 +15,7 @@
 package store
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -30,6 +31,10 @@ import (
 const blobGrace = time.Hour
 
 var blobHex = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// ErrBlobInUse is returned by DeleteBlob for a blob touched within blobGrace,
+// which a pull may be about to read.
+var ErrBlobInUse = errors.New("blob was used recently")
 
 // Blob is a file in the store's blob directory.
 type Blob struct {
@@ -82,13 +87,58 @@ func (s *Store) UnusedBlobs(keep map[string]bool) ([]Blob, error) {
 	return out, nil
 }
 
+// ReuseBlob reports whether the blob directory holds a regular file of size
+// bytes for the digest hex, and touches it so that prune keeps it. The check
+// and the touch hold the store lock, which DeleteBlob also takes, so a blob
+// reported here is not deleted by a prune that listed it earlier.
+func (s *Store) ReuseBlob(hex string, size int64) (bool, error) {
+	if !blobHex.MatchString(hex) {
+		return false, fmt.Errorf("not a blob digest: %q", hex)
+	}
+	unlock, err := s.lockFile()
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	path := filepath.Join(s.BlobDir(), hex)
+	fi, err := os.Lstat(path)
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() != size {
+		return false, nil
+	}
+	now := time.Now()
+	if err := os.Chtimes(path, now, now); err != nil {
+		return false, nil
+	}
+	return true, nil
+}
+
 // DeleteBlob removes one file from the blob directory. The name must be a
 // plain file name there, as UnusedBlobs returns it.
+//
+// The age is checked again under the store lock, since a pull may have reused
+// the blob after UnusedBlobs listed it. A blob touched within blobGrace is
+// kept and ErrBlobInUse is returned.
 func (s *Store) DeleteBlob(name string) error {
 	if name == "" || name != filepath.Base(name) || strings.HasPrefix(name, ".") {
 		return fmt.Errorf("not a blob name: %q", name)
 	}
-	err := os.Remove(filepath.Join(s.BlobDir(), name))
+	unlock, err := s.lockFile()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	path := filepath.Join(s.BlobDir(), name)
+	fi, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if fi.ModTime().After(time.Now().Add(-blobGrace)) {
+		return ErrBlobInUse
+	}
+	err = os.Remove(path)
 	if os.IsNotExist(err) {
 		return nil
 	}
