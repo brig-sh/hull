@@ -159,6 +159,12 @@ func (c *Client) storedBlob(l v1.Layer) (v1.Layer, bool, error) {
 	}
 	fi, err := os.Lstat(path)
 	have := err == nil && fi.Mode().IsRegular() && fi.Size() == size
+	if have {
+		// A pull reads the blob again for the lower after this, before its
+		// image record names it. The time is what keeps prune off it.
+		now := time.Now()
+		_ = os.Chtimes(path, now, now)
+	}
 	return bl, have, nil
 }
 

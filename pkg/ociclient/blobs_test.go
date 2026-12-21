@@ -129,6 +129,15 @@ func TestPullDownloadsOnlyTheLayersTheStoreLacks(t *testing.T) {
 	if n := r.getsOf(t, top); n != 1 {
 		t.Errorf("the new layer was downloaded %d times, want 1", n)
 	}
+	img, err := s.GetImage(res.Digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bd, _ := base.Digest()
+	td, _ := top.Digest()
+	if strings.Join(img.Layers, ",") != bd.String()+","+td.String() {
+		t.Errorf("the image records layers %v, want the base and then the top", img.Layers)
+	}
 	for _, f := range []string{testFileName, "first", "second"} {
 		if _, err := os.Stat(filepath.Join(s.RootDir(), "images", res.Digest, "rootfs", f)); err != nil {
 			t.Errorf("%s is missing from the updated image: %v", f, err)

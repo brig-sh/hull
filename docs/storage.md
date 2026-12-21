@@ -147,6 +147,7 @@ Without `--all`, prune removes only what no run could ever choose:
 | an image with no `rootfs/`, or one stamped with an older unpack schema | it satisfies no cache lookup; the next run re-pulls it |
 | an image directory whose `image.json` cannot be read | invisible to `hull images`, and to everything else |
 | a digest superseded by a later **complete** pull of the same reference and platform | `hull run` already resolves that group to the newest complete entry. A run that pins the older digest re-pulls it |
+| a blob in `blobs/sha256/` that no image prune keeps names, or a layer download that never finished | the next pull that needs the layer downloads it again. A blob touched in the last hour is kept, since a pull in progress reads its blobs before its image record names them |
 
 With `--all` it also removes every image no instance refers to, which is the
 whole cache on a machine with nothing running. Nothing prune removes is
@@ -177,13 +178,14 @@ in the name only keeps two pulls' directories apart.
 ├── .case-sensitive-apfs         marker: hull mounted this store
 ├── telemetry.json               telemetry state, with telemetry.lock beside it
 ├── crashes/                     queued crash reports, 0600 each
+├── blobs/sha256/<digest>        compressed layers, one file per layer digest, 0600
 ├── images/<manifest-digest>/    image cache
 │   ├── image.json
 │   ├── oci-config.json
 │   ├── rootfs/                  the unpacked image
 │   ├── unpack-schema            the layout version rootfs/ was written with
 │   ├── rootfs-entries           how many entries rootfs/ held when published
-│   ├── rootfs.ext4              read-only ext4 of rootfs/, HULL_ROOTFS_MODE=overlay-block only, 0400
+│   ├── rootfs.ext4              read-only ext4 of the image, for HULL_ROOTFS_MODE=overlay-block, 0400
 │   └── rootfs.ext4.lock         flock serializing that build
 ├── assets/                      generic boot assets, shared across instances
 │   ├── Image                    the kernel; bzImage on amd64
@@ -509,6 +511,21 @@ name rather than an image with half a rootfs. Each displacement has a unique
 suffix so concurrent commits or removals in one process do not reuse a name.
 The displaced directory stays locked through deletion, so prune skips an
 active removal. The store lock is released before the recursive delete.
+
+### Layers and the ext4 image
+
+On macOS a pull first keeps the image's compressed layers in
+`<store>/blobs/sha256/`, one file per layer digest. A layer is renamed into
+place only after its size and digest match the manifest, and a pull downloads
+only the layers the store does not hold yet, four at a time. An image update
+that changes a few layers downloads those layers alone.
+
+The pull then builds `rootfs/` and `rootfs.ext4` from those files at the same
+time. `rootfs.ext4` comes straight from the layer tars, with the ownership,
+modes and extended attributes they carry, so an `overlay-block` run finds it
+ready. `HULL_PULL_LOWER=0` skips that build, and the first `overlay-block` run
+of the image builds it from `rootfs/` with `mke2fs`, as it does for an image
+pulled by an older hull or a build that failed.
 
 Pulling a republished tag adds a new digest without retiring the old one, so
 several image directories can answer one tag. The most recently pulled complete
