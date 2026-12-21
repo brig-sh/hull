@@ -18,8 +18,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -67,7 +69,9 @@ func storeCommand() *cli.Command {
 					"Compaction needs the volume unmounted, so this detaches it first and " +
 					"leaves it detached; the next hull command mounts it again with " +
 					"everything still in it. It refuses while an instance is running, " +
-					"because detaching the volume under a live VM takes its rootfs away.",
+					"because detaching the volume under a live VM takes its rootfs away. " +
+					"It also refuses on battery power, because losing power partway can " +
+					"damage the image.",
 				Flags: []cli.Flag{
 					&cli.BoolFlag{
 						Name:  "force",
@@ -103,6 +107,11 @@ func compactStore(storeDir, defaultDir string, force bool) error {
 			return nil
 		}
 		return fmt.Errorf("check store image: %w", err)
+	}
+
+	// Before the detach, so a refusal leaves the store as it was.
+	if onBattery(powerSource()) {
+		return errCompactOnBattery
 	}
 
 	before := fileDiskUsage(image)
@@ -146,6 +155,37 @@ func compactStore(storeDir, defaultDir string, force bool) error {
 		fmt.Printf("the store is detached; the next hull command mounts it again\n")
 	}
 	return nil
+}
+
+// errCompactOnBattery is the refusal to compact on battery power.
+//
+// hdiutil refuses this itself, but only after the store is detached, and its
+// words are "compact failed - Function not implemented", which reads as a
+// macOS that cannot compact at all. It takes -batteryallowed to go ahead.
+// hull does not pass it: the man page warns that a sparse image can be damaged
+// if power is lost during the operation, and this one holds every instance's
+// disk.
+var errCompactOnBattery = errors.New("cannot compact the store on battery power: macOS does not " +
+	"allow it, because losing power partway can damage the image. Connect the power adapter " +
+	"and run it again")
+
+// powerSource is what `pmset -g batt` prints, or "" when it cannot be asked.
+// A variable so a test can choose the answer.
+var powerSource = func() string {
+	out, err := exec.Command("pmset", "-g", "batt").Output()
+	if err != nil {
+		return ""
+	}
+	return string(out)
+}
+
+// onBattery reads the first line of `pmset -g batt`, which names the source:
+// "Now drawing from 'Battery Power'". Any other answer, a desktop Mac's and an
+// unreadable one included, does not stop the compaction: hdiutil still has the
+// last word.
+func onBattery(pmset string) bool {
+	first, _, _ := strings.Cut(pmset, "\n")
+	return strings.Contains(first, "'Battery Power'")
 }
 
 // fileDiskUsage is what a file actually occupies, which for a sparse image is
