@@ -213,8 +213,10 @@ func mayWrite(path string, uid uint32) (bool, error) {
 // cannot be opened to be locked.
 //
 // checkGatewaySock looked at path before the pull, which can take minutes,
-// so what is there now is checked again: hull run as root must not open
-// another kind of file to a user of the image's choosing.
+// so what is there now is checked again: hull run as root should not open
+// another kind of file to a user of the image's choosing. The path is looked
+// up again for the write, so this does not stop a user who can replace a
+// directory in it at that moment. Keep the socket where only its owner can.
 func allowWrite(path string, uid uint32) error {
 	dir, err := os.Open(filepath.Dir(path))
 	if err != nil {
