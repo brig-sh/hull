@@ -593,25 +593,20 @@ ways:
     gateway started with another `--gateway-ip`, or with a `--subnet` that
     does not hold that address, leaves the guest with no route and no DNS,
     and nothing reports it.
-  - hvi connects to the gateway's socket as the instance's user, which
-    takes write permission on the socket, and exits when it has none. When
-    the image runs as a user other than root, `hull run` adds one entry to
-    the socket's ACL that lets that one host user write. Under a rootful
-    daemon it is the image's uid itself, and under a rootless one the
-    subordinate ID rootlesskit maps the uid to. The entry stays until the
-    gateway removes its socket. Any process of that host user that can reach
-    the socket's path can join the gateway's network too, so keep the socket
-    in a directory only its owner can enter, as brig does. hull warns, and
-    the guest is unlikely to boot, when it cannot add the entry: on a
-    filesystem without ACLs, or on a socket another user owns.
-  - hvi opens `/dev/kvm` as the instance's user too. Under a rootful daemon
-    urunc makes the monitor a device of its own. Under a rootless one it can
-    only bind the host's, which Ubuntu keeps to the `kvm` group, so
-    an image whose user is not root does not boot there unless the host lets
-    the mapped user open the device. hull warns and names the host uid. The
-    brig bundle's `brig-ctl rootless --open-devices` opens it to every user
-    of the host. A `setfacl` by hand may not last, since udev can set the
-    device's permissions again.
+  - Under a rootful daemon, hvi connects to the gateway's socket as the
+    instance's user, which takes write permission on the socket, and exits
+    when it has none. When the image runs as a user other than root,
+    `hull run` adds one entry to the socket's ACL that lets the host user of
+    the image's uid write. The entry stays until the gateway removes its
+    socket. Any process of that host user that can reach the socket's path
+    can join the gateway's network too, so keep the socket in a directory
+    only its owner can enter, as brig does. hull warns, and the guest is
+    unlikely to boot, when it cannot add the entry: on a filesystem without
+    ACLs, or on a socket another user owns.
+  - Under a rootless daemon, urunc runs hvi as the user who started the
+    daemon, whatever the image's user, and hull leaves the socket as it is.
+    That user needs access to `/dev/kvm`. A urunc that still runs hvi as the
+    image's user boots no such image there.
   - Those annotations are host keys, as `bootKernel` is: an image cannot
     set them. Nor can `--annotation`: `--gateway-sock` and
     `--gateway-cidr` set them, after the checks above.

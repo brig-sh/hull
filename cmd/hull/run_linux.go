@@ -246,7 +246,7 @@ func runInstance(ctx context.Context, cmd *cli.Command) error {
 			return err
 		}
 		admitMonitor(cmd.ErrWriter, image.User.UID, annotations[containerd.NetSocketAnnotation],
-			containerd.RootlessKitStateDir())
+			containerd.RootlessKitStateDir() != "")
 	}
 	err = absBootFiles(annotations)
 	if err != nil {
