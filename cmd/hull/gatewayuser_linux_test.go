@@ -24,7 +24,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -32,40 +31,6 @@ import (
 
 	"golang.org/x/sys/unix"
 )
-
-func TestMappedUID(t *testing.T) {
-	const rootless = "         0       1000          1\n         1     100000      65536\n"
-	for _, tc := range []struct {
-		name, uidMap    string
-		uid, self, want uint32
-	}{
-		{"root is the user", rootless, 0, 1000, 1000},
-		{"another user is a subordinate ID", rootless, 1000, 1000, 100999},
-		{"the last one", rootless, 65536, 1000, 165535},
-	} {
-		got, err := mappedUID(strings.NewReader(tc.uidMap), tc.uid, tc.self)
-		if err != nil || got != tc.want {
-			t.Errorf("%s: %d, %v; want %d", tc.name, got, err, tc.want)
-		}
-	}
-	for _, tc := range []struct {
-		name, uidMap string
-		uid, self    uint32
-	}{
-		{"past the subordinate IDs", rootless, 65537, 1000},
-		// The process ID of a rootlesskit that is gone, now another
-		// process's: the host's own map gives host uid 1000, some user's.
-		{"the host's map", "0 0 4294967295\n", 1000, 1000},
-		{"another user's rootlesskit", rootless, 1000, 1001},
-		{"no map", "", 1000, 1000},
-		{"not a map", "zero\n", 1000, 1000},
-	} {
-		got, err := mappedUID(strings.NewReader(tc.uidMap), tc.uid, tc.self)
-		if err == nil {
-			t.Errorf("%s: host uid %d, want an error", tc.name, got)
-		}
-	}
-}
 
 func TestWithWriter(t *testing.T) {
 	for _, tc := range []struct {
@@ -293,55 +258,54 @@ func TestAllowWriteAtOnce(t *testing.T) {
 
 func TestAdmitMonitor(t *testing.T) {
 	sock := aclSocket(t)
-	old := kvmDevice
-	t.Cleanup(func() { kvmDevice = old })
-	kvmDevice = filepath.Join(t.TempDir(), "kvm")
-	err := os.WriteFile(kvmDevice, nil, 0o600)
+	admit := func(uid uint32, sock string, rootless bool) string {
+		var out bytes.Buffer
+		admitMonitor(&out, uid, sock, rootless)
+		return out.String()
+	}
+	mayJoin := func(when string, uid uint32, want bool) {
+		t.Helper()
+		ok, err := mayWrite(sock, uid)
+		if err != nil || ok != want {
+			t.Errorf("%s: mayWrite(%d) = %t, %v; want %t", when, uid, ok, err, want)
+		}
+	}
+	before, err := readACL(sock)
 	if err != nil {
 		t.Fatal(err)
 	}
-	admit := func(uid uint32, sock, stateDir string) string {
-		var out bytes.Buffer
-		admitMonitor(&out, uid, sock, stateDir)
-		return out.String()
+
+	// Under a rootless daemon hvi runs as the socket's owner, so nobody else
+	// is let in.
+	for _, tc := range []struct {
+		name     string
+		uid      uint32
+		rootless bool
+	}{
+		{"root", 0, false},
+		{"rootless root", 0, true},
+		{"rootless uid 65532", 65532, true},
+	} {
+		got := admit(tc.uid, sock, tc.rootless)
+		if got != "" {
+			t.Errorf("%s: warned %q", tc.name, got)
+		}
+		acl, err := readACL(sock)
+		if err != nil || !reflect.DeepEqual(acl, before) {
+			t.Errorf("%s: the socket's ACL is %v, %v; want it left at %v", tc.name, acl, err, before)
+		}
 	}
 
-	got := admit(0, sock, t.TempDir())
-	if got != "" {
-		t.Errorf("root: warned %q", got)
-	}
-	ok, err := mayWrite(sock, 65532)
-	if err != nil || ok {
-		t.Fatalf("before any run, mayWrite(65532) = %t, %v", ok, err)
-	}
-	got = admit(65532, sock, "")
+	mayJoin("before a rootful run", 65532, false)
+	got := admit(65532, sock, false)
 	if got != "" {
 		t.Errorf("rootful, uid 65532: warned %q", got)
 	}
-	ok, err = mayWrite(sock, 65532)
-	if err != nil || !ok {
-		t.Errorf("after the run, mayWrite(65532) = %t, %v; want it let in", ok, err)
-	}
-	got = admit(65532, filepath.Join(t.TempDir(), "gone.sock"), "")
+	mayJoin("after a rootful run", 65532, true)
+	mayJoin("after a rootful run, another user", 65533, false)
+
+	got = admit(65532, filepath.Join(t.TempDir(), "gone.sock"), false)
 	if !strings.Contains(got, "warning: the image runs as uid 65532") || !strings.Contains(got, "unlikely to boot") {
 		t.Errorf("a socket that is gone: warned %q", got)
-	}
-
-	// A state directory that names this process stands for a rootlesskit
-	// that is gone: its map is not one rootlesskit makes.
-	stateDir := t.TempDir()
-	err = os.WriteFile(filepath.Join(stateDir, "child_pid"), []byte(strconv.Itoa(os.Getpid())), 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if os.Geteuid() != 0 {
-		got = admit(65533, sock, stateDir)
-		if !strings.Contains(got, "rootlesskit is not running") {
-			t.Errorf("a stale state directory: warned %q", got)
-		}
-		ok, err = mayWrite(sock, 65533)
-		if err != nil || ok {
-			t.Errorf("a stale state directory: mayWrite(65533) = %t, %v; want nobody let in", ok, err)
-		}
 	}
 }

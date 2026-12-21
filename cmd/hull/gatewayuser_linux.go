@@ -17,7 +17,6 @@
 package main
 
 import (
-	"bufio"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -25,16 +24,10 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
-	"strings"
 	"syscall"
 
 	"golang.org/x/sys/unix"
 )
-
-// kvmDevice is the device hvi opens to boot a guest. A variable, so tests
-// can stand in for a host whose device they cannot control.
-var kvmDevice = "/dev/kvm"
 
 // admitMonitor lets the monitor of an instance whose image runs as uid
 // connect to the gateway at socket. urunc starts hvi as that user, and a
@@ -48,93 +41,20 @@ var kvmDevice = "/dev/kvm"
 // its socket. A user who reaches the socket's directory gets no more from it
 // than the guest has.
 //
-// stateDir is the state directory of the rootlesskit the daemon runs under,
-// or "" under a rootful daemon. What keeps hvi out still is a warning and
-// not an error, since the check is hull's reading of the host, and urunc and
-// hvi decide.
-func admitMonitor(w io.Writer, uid uint32, socket, stateDir string) {
-	// Root, which rootlesskit maps to the user hull runs as.
-	if uid == 0 {
+// A rootless daemon needs none of this: there urunc runs hvi as the user who
+// started the daemon, whoever the image names.
+//
+// What keeps hvi out still is a warning and not an error, since the check is
+// hull's reading of the host, and urunc and hvi decide.
+func admitMonitor(w io.Writer, uid uint32, socket string, rootless bool) {
+	if uid == 0 || rootless {
 		return
 	}
-	hostUID, err := monitorUID(uid, stateDir)
-	if err == nil {
-		err = allowWrite(socket, hostUID)
-	}
+	err := allowWrite(socket, uid)
 	if err != nil {
 		_, _ = fmt.Fprintf(w, "warning: the image runs as uid %d, and hvi joins the network gateway as that user. "+
 			"hull could not let it write to %s, so the guest is unlikely to boot: %v\n", uid, socket, err)
-		return
 	}
-	// A rootful daemon's urunc makes the monitor a /dev/kvm of its own. In
-	// rootlesskit's user namespace it can only bind the host's.
-	if stateDir == "" {
-		return
-	}
-	ok, err := mayWrite(kvmDevice, hostUID)
-	if err == nil && !ok {
-		_, _ = fmt.Fprintf(w, "warning: the image runs as uid %d, host uid %d under this rootless daemon, and hvi opens %s "+
-			"as that user. It may not, so the guest is unlikely to boot. Run an image whose user is root, "+
-			"or let that host user open the device. With the brig bundle, brig-ctl rootless --open-devices "+
-			"lets every user of the host\n", uid, hostUID, kvmDevice)
-	}
-}
-
-// monitorUID returns the host uid of the user uid of an instance: the same
-// under a rootful daemon, and under a rootless one what the user namespace
-// of rootlesskit's child maps it to.
-func monitorUID(uid uint32, stateDir string) (uint32, error) {
-	if stateDir == "" {
-		return uid, nil
-	}
-	data, err := os.ReadFile(filepath.Join(stateDir, "child_pid"))
-	if err != nil {
-		return 0, err
-	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
-	if err != nil || pid <= 0 {
-		return 0, fmt.Errorf("%s holds no process ID: %q", filepath.Join(stateDir, "child_pid"), data)
-	}
-	f, err := os.Open(filepath.Join("/proc", strconv.Itoa(pid), "uid_map"))
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = f.Close() }()
-	return mappedUID(f, uid, uint32(os.Geteuid()))
-}
-
-// mappedUID returns what uidMap, a /proc/<pid>/uid_map, maps uid to.
-// rootlesskit maps root to the user who runs it, self. A map that does not
-// is another process's, which took the ID of a rootlesskit that is gone, and
-// its answer could name any user of the host.
-func mappedUID(uidMap io.Reader, uid, self uint32) (uint32, error) {
-	var host uint32
-	found, ours := false, false
-	scanner := bufio.NewScanner(uidMap)
-	for scanner.Scan() {
-		var inside, outside, count uint64
-		_, err := fmt.Sscan(scanner.Text(), &inside, &outside, &count)
-		if err != nil {
-			return 0, fmt.Errorf("read a uid map: %w", err)
-		}
-		if inside == 0 && count > 0 && outside == uint64(self) {
-			ours = true
-		}
-		if uint64(uid) >= inside && uint64(uid)-inside < count {
-			host, found = uint32(outside+uint64(uid)-inside), true
-		}
-	}
-	err := scanner.Err()
-	if err != nil {
-		return 0, err
-	}
-	if !ours {
-		return 0, errors.New("rootlesskit is not running: the process its state directory names does not map root to this user")
-	}
-	if !found {
-		return 0, fmt.Errorf("the rootless daemon maps no host user to uid %d; /etc/subuid sets how many it has", uid)
-	}
-	return host, nil
 }
 
 // aclXattr holds a file's POSIX access ACL: the version, then an entry of
