@@ -23,7 +23,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"net"
 	"net/netip"
 	"os"
@@ -32,12 +31,10 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/containerd/containerd/v2/client"
 	"github.com/moby/sys/userns"
-	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 
 	"github.com/brig-sh/hull/internal/bootassets"
@@ -345,73 +342,6 @@ func checkGatewayMonitor(backend string) error {
 	}
 	return fmt.Errorf("--gateway-sock needs the hvi monitor on Linux, and the run's is %q: urunc joins "+
 		"only hvi to a gateway, and the others to the network of the container's namespace", backend)
-}
-
-// noID stands for an ID that owns no file: (uid_t)-1, which the kernel
-// gives no file.
-const noID = math.MaxUint32
-
-// gatewayHostIDs returns the host uid and gid hvi runs as for an instance
-// whose image runs as uid and gid. Under a rootful daemon they are the
-// same IDs. Under a rootless one, rootlesskit maps root to the user it runs
-// as, which is hull's own, since hull finds its state directory under its
-// own runtime directory, and every other ID to a subordinate ID, which owns
-// no file a gateway creates; noID stands for that.
-func gatewayHostIDs(uid, gid uint32, rootless bool) (hostUID, hostGID uint32) {
-	if !rootless {
-		return uid, gid
-	}
-	hostUID, hostGID = noID, noID
-	if uid == 0 {
-		hostUID = uint32(os.Geteuid())
-	}
-	if gid == 0 {
-		hostGID = uint32(os.Getegid())
-	}
-	return hostUID, hostGID
-}
-
-// mayWrite reports whether a process with the host uid and gid may write to
-// a file with st's owner and mode, by the kernel's rule: root may, the
-// owner's bits apply to the owner alone, the group's to the rest of its
-// group, and the others' bits to everyone else.
-func mayWrite(st *syscall.Stat_t, uid, gid uint32) bool {
-	switch {
-	case uid == 0:
-		return true
-	case st.Uid == uid:
-		return st.Mode&0o200 != 0
-	case st.Gid == gid:
-		return st.Mode&0o020 != 0
-	default:
-		return st.Mode&0o002 != 0
-	}
-}
-
-// warnGatewayUser warns when an instance of an image with config is
-// unlikely to reach the gateway at socket. hvi connects to the socket as the
-// instance's user, which takes write permission on it, and boots the guest
-// on a stub network with no way out when it has none. rootless says whether
-// the daemon is rootless, which maps the instance's IDs to other host IDs
-// (gatewayHostIDs). The check leaves out supplementary groups.
-func warnGatewayUser(w io.Writer, config ocispec.ImageConfig, socket string, rootless bool) {
-	uid, gid, err := containerd.ImageUser(config)
-	// A user hull cannot resolve fails the run anyway, with the reason.
-	if err != nil {
-		return
-	}
-	var st syscall.Stat_t
-	err = syscall.Stat(socket, &st)
-	// checkGatewaySock found the socket. One gone since fails the create.
-	if err != nil {
-		return
-	}
-	hostUID, hostGID := gatewayHostIDs(uid, gid, rootless)
-	if mayWrite(&st, hostUID, hostGID) {
-		return
-	}
-	_, _ = fmt.Fprintf(w, "warning: the image runs as uid %d, and hvi joins the network gateway as that user. "+
-		"It may not write to %s, so the guest is likely to boot with no network\n", uid, socket)
 }
 
 // hookPath is the PATH the network hook runs with: path, or a default when

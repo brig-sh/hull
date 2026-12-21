@@ -245,7 +245,7 @@ func runInstance(ctx context.Context, cmd *cli.Command) error {
 		if err != nil {
 			return err
 		}
-		warnGatewayUser(cmd.ErrWriter, image.Config, annotations[containerd.NetSocketAnnotation],
+		admitMonitor(cmd.ErrWriter, image.User.UID, annotations[containerd.NetSocketAnnotation],
 			containerd.RootlessKitStateDir() != "")
 	}
 	err = absBootFiles(annotations)

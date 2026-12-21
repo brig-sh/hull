@@ -366,8 +366,8 @@ these differences:
 - The command gets the instance's environment, with `--env` replacing or
   adding variables, and the instance's working directory and user unless
   `--cwd` or `--user` names others. `--user` takes a uid, a uid:gid or
-  root, as `hull run` takes the image's user, since hull reads no file
-  from the image; a uid with no gid runs with gid 0.
+  root, and no other name: hull does not read the guest's `/etc/passwd`. A
+  uid with no gid runs with gid 0.
 - SIGINT, SIGTERM and SIGHUP sent to hull go to the command, with `-t` or
   without, and so does the SIGHUP of a terminal that closes. Without `-t`
   the command gets the signal itself, and a command that ignores it keeps
@@ -593,16 +593,20 @@ ways:
     gateway started with another `--gateway-ip`, or with a `--subnet` that
     does not hold that address, leaves the guest with no route and no DNS,
     and nothing reports it.
-  - hvi connects to the gateway's socket as the instance's user, which
-    takes write permission on the socket. A gateway's socket is its owner's,
-    with the owner's umask, so an image that runs as a user other than root
-    is, as a rule, refused it, and its guest boots with no network: under a
-    rootless daemon such a user maps to a subordinate ID, and under a
-    rootful one it is a host user other than the gateway's. hull warns when
-    the socket's owner, group and mode leave hvi's user no write
-    permission, as that user maps to the host under the daemon hull finds,
-    leaving out supplementary groups. urunc logs a warning when hvi's user
-    cannot write to it.
+  - Under a rootful daemon, hvi connects to the gateway's socket as the
+    instance's user, which takes write permission on the socket, and exits
+    when it has none. When the image runs as a user other than root,
+    `hull run` adds one entry to the socket's ACL that lets the host user of
+    the image's uid write. The entry stays until the gateway removes its
+    socket. Any process of that host user that can reach the socket's path
+    can join the gateway's network too, so keep the socket in a directory
+    only its owner can enter, as brig does. hull warns, and the guest is
+    unlikely to boot, when it cannot add the entry: on a filesystem without
+    ACLs, or on a socket another user owns.
+  - Under a rootless daemon, urunc runs hvi as the user who started the
+    daemon, whatever the image's user, and hull leaves the socket as it is.
+    That user needs access to `/dev/kvm`. A urunc that still runs hvi as the
+    image's user boots no such image there.
   - Those annotations are host keys, as `bootKernel` is: an image cannot
     set them. Nor can `--annotation`: `--gateway-sock` and
     `--gateway-cidr` set them, after the checks above.
@@ -840,12 +844,16 @@ ways:
   in two ways. Arguments after the image replace its `Cmd` and keep its
   `Entrypoint`, where macOS replaces both. An image with neither a command
   nor arguments is refused, where macOS runs `/bin/sh`.
-- The image's `USER` must be empty, `root`, or a numeric uid and gid. hull
-  reads the image's config from containerd's content store and no file from
-  its root filesystem, so it cannot look a user name up in `/etc/passwd`. A
-  uid with no gid runs with gid 0, as docker runs a uid `/etc/passwd` does
-  not list. macOS reads the image's `/etc/passwd`, so it takes a listed
-  uid's group from there, and gives an unlisted uid its own value as its
+- The image's `USER` can be empty, `root`, a numeric uid and gid, or a name.
+  hull looks a name up in the image's `/etc/passwd` and `/etc/group`, which it
+  reads from the image's layers in containerd's content store. That takes a
+  few seconds when large layers lie above the one that adds the user, so hull
+  keeps the result in a label, `sh.brig.hull/user`, on the image's config, and
+  later runs read the label. A name that is in neither file fails the run, and
+  so does a file that is a link, or is larger than 1 MiB. The supplementary
+  groups `/etc/group` lists are not added. A uid with no gid runs with gid 0,
+  as docker runs a uid `/etc/passwd` does not list. macOS takes a listed uid's
+  group from `/etc/passwd`, and gives an unlisted uid its own value as its
   gid.
 - A container's snapshot takes the container's ID as its key, so a snapshot
   left behind with no container holds no name, and nothing reports it. A

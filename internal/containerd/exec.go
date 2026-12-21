@@ -219,11 +219,11 @@ func execProcess(base *specs.Process, cfg ExecConfig) (*specs.Process, error) {
 		p.Cwd = cfg.Cwd
 	}
 	if cfg.User != "" {
-		uid, gid, err := numericUser(cfg.User)
+		user, err := numericUser(cfg.User)
 		if err != nil {
-			return nil, fmt.Errorf("run as user %q: %w", cfg.User, err)
+			return nil, fmt.Errorf("run as user %q: hull exec on Linux takes only a numeric uid and gid, or root: %w", cfg.User, err)
 		}
-		p.User = specs.User{UID: uid, GID: gid}
+		p.User = specs.User{UID: user.UID, GID: user.GID}
 	}
 	return &p, nil
 }
