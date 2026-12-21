@@ -105,6 +105,10 @@ volume unmounted. `hull store compact` does both: it refuses while an instance
 is running, detaches the volume, compacts the image, and leaves the store
 detached for the next command to mount again.
 
+Connect the power adapter first. On battery power `hull store compact` stops
+before it detaches the volume, because losing power partway can damage the
+image.
+
 The 200 GB size is a nominal capacity, not an allocation. A sparse image
 occupies what its contents occupy.
 

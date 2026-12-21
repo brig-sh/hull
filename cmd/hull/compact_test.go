@@ -17,6 +17,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -167,5 +168,48 @@ func TestCompactAllowsStoppedInstances(t *testing.T) {
 	}
 	if err := refuseWhileInstancesRun(dir); err != nil {
 		t.Fatalf("stopped instances blocked compaction: %v", err)
+	}
+}
+
+// hdiutil refuses to compact on battery with "Function not implemented", and
+// only after the store is detached. The refusal has to come first, name the
+// cause, and leave the mounted store alone.
+func TestCompactRefusesOnBatteryBeforeDetaching(t *testing.T) {
+	saved := powerSource
+	t.Cleanup(func() { powerSource = saved })
+	powerSource = func() string { return "Now drawing from 'Battery Power'\n" }
+
+	dir, image := attachTestStore(t, storeAttachArgs)
+	marker := filepath.Join(dir, storeMarkerName)
+	if err := os.WriteFile(marker, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// storeImagePath is the store directory plus .sparseimage.
+	if err := os.Symlink(image, dir+".sparseimage"); err != nil {
+		t.Fatal(err)
+	}
+
+	err := compactStore(dir, "/Users/x/.hull/store", true)
+	if !errors.Is(err, errCompactOnBattery) {
+		t.Fatalf("compactStore on battery = %v, want errCompactOnBattery", err)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("the refusal detached the store: %v", err)
+	}
+}
+
+func TestOnBattery(t *testing.T) {
+	for _, tc := range []struct {
+		name, pmset string
+		want        bool
+	}{
+		{"battery", "Now drawing from 'Battery Power'\n -InternalBattery-0\t31%; discharging\n", true},
+		{"adapter", "Now drawing from 'AC Power'\n -InternalBattery-0\t31%; charging\n", false},
+		{"desktop", "Now drawing from 'AC Power'\n", false},
+		{"unreadable", "", false},
+	} {
+		if got := onBattery(tc.pmset); got != tc.want {
+			t.Errorf("%s: onBattery = %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }
