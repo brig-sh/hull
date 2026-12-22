@@ -485,7 +485,7 @@ func TestEndExecSkipsAnExecWhoseFIFOsWent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = endExec(ctx, task, e.process.ID(), 5*time.Second)
+	err = endExec(ctx, task, fifoDir, e.process.ID(), 5*time.Second)
 	if err != nil {
 		t.Errorf("endExec of an exec with no FIFOs: %v", err)
 	}
@@ -496,6 +496,94 @@ func TestEndExecSkipsAnExecWhoseFIFOsWent(t *testing.T) {
 	_, err = e.Wait(ctx)
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// unopenedIO is the I/O of an exec whose hull was killed before it opened its
+// ends of the FIFOs.
+type unopenedIO struct {
+	cio.IO
+	config cio.Config
+}
+
+func (u unopenedIO) Config() cio.Config { return u.config }
+func (unopenedIO) Cancel()              {}
+func (unopenedIO) Wait()                {}
+func (unopenedIO) Close() error         { return nil }
+
+// A hull killed while its exec started leaves the shim inside the start,
+// waiting for someone to open the FIFOs. Stop and rm end the exec without
+// waiting for the shim to give up.
+func TestStopAndRemoveEndAnExecStuckInItsStart(t *testing.T) {
+	privateFIFODir(t)
+	c := instancesClient(t)
+	ctx := context.Background()
+	for _, stop := range []bool{true, false} {
+		ctr, task := containerdtest.StartTask(ctx, t, c, "vm", "sleep", "300")
+		fifoDir := ExecFIFODir(c.DefaultNamespace(), "vm")
+		spec, err := ctr.Spec(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		proc, err := execProcess(spec.Process, ExecConfig{Args: []string{"sleep", "300"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = os.MkdirAll(fifoDir, 0o700)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := task.Exec(ctx, "hull-0000000000000002", proc, func(id string) (cio.IO, error) {
+			fifos, err := cio.NewFIFOSetInDir(fifoDir, id, false)
+			if err != nil {
+				return nil, err
+			}
+			for _, path := range []string{fifos.Stdin, fifos.Stdout, fifos.Stderr} {
+				err = syscall.Mkfifo(path, 0o600)
+				if err != nil {
+					return nil, err
+				}
+			}
+			return unopenedIO{config: fifos.Config}, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		startCtx, cancel := context.WithCancel(ctx)
+		started := make(chan error, 1)
+		go func() { started <- p.Start(startCtx) }()
+		select {
+		case err = <-started:
+			t.Fatalf("the exec started with nobody at its FIFOs: %v", err)
+		case <-time.After(2 * time.Second):
+		}
+		// The hull that asked for the start is gone.
+		cancel()
+		<-started
+
+		begin := time.Now()
+		if stop {
+			_, err = StopInstance(ctx, c, "vm", time.Second, 5*time.Second)
+		} else {
+			err = RemoveInstance(ctx, c, "vm", true, 5*time.Second, nil)
+		}
+		if err != nil {
+			t.Fatalf("stop %v: %v", stop, err)
+		}
+		took := time.Since(begin)
+		if took > 4*time.Second {
+			t.Errorf("stop %v took %v, as long as the grace of an exec that does not answer", stop, took)
+		}
+		_, err = os.Stat(fifoDir)
+		if !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the FIFO directory after stop %v: %v, want it gone", stop, err)
+		}
+		if stop {
+			err = RemoveInstance(ctx, c, "vm", false, 5*time.Second, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 }
 
@@ -539,7 +627,7 @@ func TestEndExecLeavesAnExecStillStarting(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	err = endExec(ctx, startingTask{}, "hull-test", 5*time.Second)
+	err = endExec(ctx, startingTask{}, fifoDir, "hull-test", 5*time.Second)
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("endExec with its context done = %v, want context.Canceled", err)
 	}
@@ -612,7 +700,7 @@ func TestEndExecKeepsTheFIFOsOfAnExecItCannotEnd(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			task := leftTask{dir: dir, exec: &tc.exec}
-			err := endExec(context.Background(), task, "hull-test", 50*time.Millisecond)
+			err := endExec(context.Background(), task, task.dir, "hull-test", 50*time.Millisecond)
 			switch {
 			case tc.wantErr == "" && err != nil:
 				t.Errorf("endExec = %v, want no error", err)
