@@ -57,6 +57,10 @@ type ImageMetadata struct {
 	// existed. Those keep resolving by tag and by manifest digest; only an
 	// index digest pin needs a re-pull to record one.
 	IndexDigest string `json:"indexDigest,omitempty"`
+	// Layers are the digests of the image's compressed layers, bottom first,
+	// as kept in the store's blob directory. Empty on records from before
+	// the field existed, which have no blobs to refer to.
+	Layers []string `json:"layers,omitempty"`
 }
 
 // InstanceState holds the state of a running or stopped instance

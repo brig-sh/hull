@@ -150,11 +150,17 @@ func (c *Client) PullPlatform(ctx context.Context, ref, platformStr string) (*Pu
 	}
 
 	var totalSize int64
+	layerDigests := make([]string, 0, len(layers))
 	for _, layer := range layers {
 		size, err := layer.Size()
 		if err == nil {
 			totalSize += size
 		}
+		d, err := layer.Digest()
+		if err != nil {
+			return nil, fmt.Errorf("failed to read a layer digest: %w", err)
+		}
+		layerDigests = append(layerDigests, d.String())
 	}
 
 	// Extract labels and convert to map
@@ -173,6 +179,7 @@ func (c *Client) PullPlatform(ctx context.Context, ref, platformStr string) (*Pu
 		Size:        totalSize,
 		Platform:    platformStr,
 		IndexDigest: indexDigest,
+		Layers:      layerDigests,
 	}
 	c.keepIndexDigest(metadata)
 
@@ -276,11 +283,47 @@ func (c *Client) PullPlatform(ctx context.Context, ref, platformStr string) (*Pu
 		}
 	}()
 
+	// The compressed layers go to the store's blob directory first, the
+	// missing ones several at a time. The rootfs and the lower image are
+	// both built from those files, at the same time.
+	local, err := c.fetchBlobs(ctx, layers)
+	if err != nil {
+		return nil, fmt.Errorf("failed to download layers: %w", err)
+	}
+	lowerPath := filepath.Join(tmpDir, LowerRootfsName)
+	lowerDone := make(chan error, 1)
+	if buildsLowerAtPull() {
+		go func() { lowerDone <- buildLower(local, lowerPath) }()
+	} else {
+		lowerDone <- errSkipLower
+	}
+	// The staging directory is removed on a failed pull, so the build
+	// writing into it has finished first.
+	lowerWaited := false
+	waitLower := func() error {
+		if lowerWaited {
+			return nil
+		}
+		lowerWaited = true
+		return <-lowerDone
+	}
+	defer func() { _ = waitLower() }()
+
 	prog := newProgress(c.Quiet, len(layers), totalSize)
-	if err := UnpackLayers(layers, filepath.Join(tmpDir, "rootfs"), prog); err != nil {
+	if err := UnpackLayers(local, filepath.Join(tmpDir, "rootfs"), prog); err != nil {
 		return nil, fmt.Errorf("failed to unpack layers: %w", err)
 	}
 	prog.done()
+	// A lower that failed to build is left to the first run, which builds it
+	// from the rootfs as before.
+	lowerBuilt := false
+	switch lerr := waitLower(); {
+	case lerr == nil:
+		lowerBuilt = true
+	case errors.Is(lerr, errSkipLower):
+	default:
+		log.Warnf("the read-only rootfs image was not built during the pull, the first run builds it: %v", lerr)
+	}
 	if err := storeImageConfig(tmpDir, config); err != nil {
 		return nil, fmt.Errorf("failed to store image config: %w", err)
 	}
@@ -295,6 +338,14 @@ func (c *Client) PullPlatform(ctx context.Context, ref, platformStr string) (*Pu
 	// published with the schema it was actually written by.
 	if err := store.WriteUnpackSchema(tmpDir); err != nil {
 		return nil, fmt.Errorf("failed to stamp the unpack schema: %w", err)
+	}
+	// A lower is fresh when it is not older than the unpack-schema stamp,
+	// which is written after it.
+	if lowerBuilt {
+		now := time.Now()
+		if err := os.Chtimes(lowerPath, now, now); err != nil {
+			return nil, fmt.Errorf("failed to date the read-only rootfs image: %w", err)
+		}
 	}
 	// And the size of the tree it was published with, so a later pull can tell
 	// whether it is still all there.

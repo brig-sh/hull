@@ -80,6 +80,8 @@ type pruneTarget struct {
 	name string
 	// staging says which of the two it is, and so which store call removes it.
 	staging bool
+	// blob says the target is a file in the blob directory, named by name.
+	blob bool
 	// ref is what the image was pulled under, empty when no record was read.
 	ref string
 	// reason is printed, so it has to read as an explanation on its own.
@@ -125,7 +127,9 @@ func removePruneTargets(w io.Writer, s *store.Store, targets []pruneTarget, dryR
 			continue
 		}
 		var rmErr error
-		if t.staging {
+		if t.blob {
+			rmErr = s.DeleteBlob(t.name)
+		} else if t.staging {
 			var got bool
 			got, rmErr = s.RemoveStagingDir(t.name)
 			if rmErr == nil && !got {
@@ -136,6 +140,11 @@ func removePruneTargets(w io.Writer, s *store.Store, targets []pruneTarget, dryR
 			}
 		} else {
 			rmErr = s.DeleteImage(t.name)
+		}
+		if errors.Is(rmErr, store.ErrBlobInUse) {
+			// A pull reused it between the listing and now.
+			_, _ = fmt.Fprintf(w, "Left %s alone (a pull used it)\n", t.describe())
+			continue
 		}
 		if errors.Is(rmErr, store.ErrStagingInUse) {
 			// A pull started using it between the listing and now. Not a
@@ -154,6 +163,9 @@ func removePruneTargets(w io.Writer, s *store.Store, targets []pruneTarget, dryR
 }
 
 func (t pruneTarget) describe() string {
+	if t.blob {
+		return "blobs/sha256/" + t.name
+	}
 	if t.ref == "" {
 		return t.name
 	}
@@ -262,7 +274,33 @@ func pruneTargets(s *store.Store, all bool) ([]pruneTarget, error) {
 		targets = append(targets, t)
 	}
 
+	// The blobs go last, and by what stays: a layer only the images removed
+	// above named is unused once they are gone.
+	removed := map[string]bool{}
+	for _, t := range targets {
+		removed[t.name] = true
+	}
+	keep := map[string]bool{}
+	for _, img := range images {
+		if removed[img.Digest] {
+			continue
+		}
+		for _, l := range img.Layers {
+			keep[l] = true
+		}
+	}
+	blobs, err := s.UnusedBlobs(keep)
+	if err != nil {
+		return nil, err
+	}
 	sort.Slice(targets, func(i, j int) bool { return targets[i].name < targets[j].name })
+	for _, b := range blobs {
+		reason := "layer no image uses"
+		if b.Partial {
+			reason = "partial layer download"
+		}
+		targets = append(targets, pruneTarget{name: b.Name, blob: true, reason: reason, bytes: b.Bytes})
+	}
 	return targets, nil
 }
 
