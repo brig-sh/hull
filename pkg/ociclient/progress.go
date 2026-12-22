@@ -28,6 +28,7 @@ import (
 // do not want output (tests, library use) can pass nil.
 type Progress struct {
 	line       *pullprogress.Line
+	verb       string // "pull" or "load", leading each line
 	mu         sync.Mutex
 	layers     int
 	totalBytes int64
@@ -37,12 +38,13 @@ type Progress struct {
 }
 
 // newProgress returns a reporter writing to stderr, or nil when quiet.
-func newProgress(quiet bool, layers int, totalBytes int64) *Progress {
+func newProgress(quiet bool, verb string, layers int, totalBytes int64) *Progress {
 	if quiet {
 		return nil
 	}
 	return &Progress{
 		line:       pullprogress.New(os.Stderr),
+		verb:       verb,
 		layers:     layers,
 		totalBytes: totalBytes,
 	}
@@ -77,8 +79,8 @@ func (p *Progress) done() {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.line.Done(fmt.Sprintf("pull: %d/%d layers, %s extracted",
-		p.layers, p.layers, pullprogress.HumanBytes(p.doneBytes+p.curBytes)))
+	p.line.Done(fmt.Sprintf("%s: %d/%d layers, %s extracted",
+		p.verb, p.layers, p.layers, pullprogress.HumanBytes(p.doneBytes+p.curBytes)))
 }
 
 // draw must be called with the lock held. force bypasses the rate limit so
@@ -88,8 +90,8 @@ func (p *Progress) draw(force bool) {
 	// totalBytes is the compressed size, so it is a lower bound on what gets
 	// written. Reporting it as a percentage would routinely exceed 100%, so
 	// show it as the download size rather than pretending to a ratio.
-	p.line.Draw(fmt.Sprintf("pull: layer %d/%d, %s extracted (image %s compressed)",
-		p.curLayer, p.layers, extracted, pullprogress.HumanBytes(p.totalBytes)), force)
+	p.line.Draw(fmt.Sprintf("%s: layer %d/%d, %s extracted (image %s compressed)",
+		p.verb, p.curLayer, p.layers, extracted, pullprogress.HumanBytes(p.totalBytes)), force)
 }
 
 // progressReader counts bytes as they are read.
