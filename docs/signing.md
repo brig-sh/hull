@@ -25,8 +25,9 @@ runner does nothing for the other.
 `Entitlements-novmnet.plist` grants only `com.apple.security.virtualization`,
 and it is the one the build and the release both use. `Entitlements.plist` also
 grants `com.apple.vm.networking`, which the current runner source never
-exercises: there is no bridged-network path in it, and Apple NAT needs nothing
-beyond the virtualization entitlement.
+exercises: there is no bridged-network path in it, and the network gateway,
+the only way a vz guest is networked, needs nothing beyond the virtualization
+entitlement.
 
 `hvi`'s entitlements file carries `com.apple.vm.networking` commented out, with
 a note saying why: its virtio-net uses a user-space stack, a gvisor-tap relay

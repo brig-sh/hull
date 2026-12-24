@@ -147,6 +147,30 @@ func TestVzDarwinAgentSock(t *testing.T) {
 	}
 }
 
+// vz-runner gets the instance name as --sandbox-id, as hvi does, after the
+// agent socket.
+func TestVzDarwinSandboxID(t *testing.T) {
+	v := &VzDarwin{vzRunnerPath: "/opt/hull/vz-runner"}
+	out, err := v.BuildExecCmd(ExecArgs{
+		KernelPath:    "/img/Image",
+		AgentSockPath: "/run/hull/agent.sock",
+		ContainerID:   "alpine-test",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"--agent-sock", "/run/hull/agent.sock", "--sandbox-id", "alpine-test"}; !slices.Equal(out[len(out)-4:], want) {
+		t.Fatalf("got %v, want it to end in %v", out, want)
+	}
+	out, err = v.BuildExecCmd(ExecArgs{KernelPath: "/img/Image"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(out, "--sandbox-id") {
+		t.Fatalf("no ContainerID, yet --sandbox-id was passed: %v", out)
+	}
+}
+
 func TestVzDarwinGUI(t *testing.T) {
 	tests := []struct {
 		name  string

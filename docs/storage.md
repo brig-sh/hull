@@ -443,8 +443,9 @@ Behavior differs by backend:
 | | `vz` virtiofs | `hvi` virtiofs | `qemu` 9pfs |
 |---|---|---|---|
 | Read-only share | honored | honored | **refused** with an error |
-| Linux mode, uid, gid | limited by what the host inode expresses | read from a private host xattr under `com.nofire.hvi.` | host ownership reported through `security_model=none` |
-| setuid and setgid | see below | preserved | **cleared by hull on the 9pfs root** |
+| Linux mode, uid, gid | every file appears owned by root, `0:0`, and a guest `chown` is not kept | read from a private host xattr under `com.nofire.hvi.` | host ownership reported through `security_model=none` |
+| setuid and setgid | **lost**: a guest `chmod 4755` drops the setuid bit | preserved | **cleared by hull on the 9pfs root** |
+| Guest permission checks | **not enforced**, see below | enforced, as on Linux | not recorded here |
 
 `hvi` is the backend to pick when Linux file modes matter. Its virtio-fs stores
 mode, uid, gid and device numbers in a private host xattr rather than reading
@@ -457,6 +458,20 @@ out the `com.apple.` names: the guest cannot list, read, set or remove them,
 so a guest copy of a quarantined file loses its quarantine. hvi's
 [limitations](https://github.com/brig-sh/hvi-vmm/blob/v0.1.0-rc.3/docs/limitations.md)
 page has the detail.
+
+Measured with `--shared-dir host:guest` on macOS 27.0.1, with the host files
+owned by the macOS user, `501:20`. On `hvi`, a guest `chown 1000:1000` and a
+`chmod 4755` are kept, stored in the xattr, while the host file stays
+`501:20`. A guest uid 1000 is denied writing to a directory owned by root at
+mode 755, as on Linux.
+
+On `vz`, the same files all appear owned by root, `0:0`, in the guest. A guest
+`chown 1000:1000` returns without error and is not kept: the file still shows
+`0 0`. A `chmod 4755` loses the setuid bit. A guest uid 1000 can still create
+files in a directory the guest sees as owned by root at mode 755. Apple's file
+server does every operation as the macOS user, and the guest's permission bits
+are not enforced. Do not rely on guest users to separate access to a `vz`
+share.
 
 On the `qemu` 9pfs root, hull clears every setuid and setgid bit on purpose.
 `security_model=none` reports the host's ownership to the guest, so a setuid

@@ -3,8 +3,9 @@
 hull has two network models. Which one you get changes what works, and the
 difference between backends is larger here than anywhere else in hull.
 
-- **Backend-native networking**, with `--net shared`. Each backend supplies its
-  own. They are not equivalent, and on `hvi` this path carries no traffic.
+- **Backend-native networking**, with `--net shared`. Only `qemu`'s, through
+  vmnet, carries traffic. On `vz` and `hvi`, `--net shared` without the gateway
+  is refused.
 - **The user-mode gateway**, with `--gateway-sock`. One process serves every
   backend the same way. This is the portable option.
 
@@ -16,9 +17,8 @@ connected at all.
 
 | You want | Do this |
 |---|---|
-| a guest that can reach the internet, least setup | `--hypervisor vz --net shared` |
 | the same behavior on every backend | `--gateway-sock` |
-| a guest on `hvi` that can reach anything | `--gateway-sock`. `--net shared` alone is refused |
+| a guest on `vz` or `hvi` that can reach anything | `--gateway-sock`. `--net shared` alone is refused |
 | host ports forwarded into a guest | the gateway, with `--forward` or the `/forwards` API |
 | several services that talk to each other by name | `hull compose`, which sets up a gateway for you |
 | an egress policy | the gateway. A policy is a gateway flag |
@@ -28,23 +28,25 @@ connected at all.
 
 `--net shared` is the flag. What serves it differs:
 
-| | `vz` | `qemu` | `hvi` |
+| | `qemu` | `hvi` | `vz` |
 |---|---|---|---|
-| Served by | `VZNATNetworkDeviceAttachment`, Apple NAT | `-netdev vmnet-shared` with a `virtio-net-pci` device | a responder inside the VMM |
-| Real TCP egress | yes | yes | **no**, and the combination is refused |
-| Guest address | DHCP on `192.168.64.0/24` | DHCP on `192.168.64.0/24` | fixed `10.0.2.15` |
-| Gateway | `192.168.64.1` | `192.168.64.1` | `10.0.2.2` |
-| DNS | from the DHCP answer, via `/proc/net/pnp` | from the DHCP answer, via `/proc/net/pnp` | `10.0.2.3`, and see below |
-| Privilege needed | the virtualization entitlement, which a release already has | **root, or a managed entitlement** | none |
+| Served by | `-netdev vmnet-shared` with a `virtio-net-pci` device | a responder inside the VMM | nothing. `vz-runner` no longer attaches Apple NAT |
+| Real TCP egress | yes | **no**, and the combination is refused | the combination is refused |
+| Guest address | DHCP on `192.168.64.0/24` | fixed `10.0.2.15` | |
+| Gateway | `192.168.64.1` | `10.0.2.2` | |
+| DNS | from the DHCP answer, via `/proc/net/pnp` | `10.0.2.3`, and see below | |
+| Privilege needed | **root, or a managed entitlement** | none | |
 
-On `vz` and `qemu` the init wrapper copies the kernel's DHCP answer from
+On `qemu` the init wrapper copies the kernel's DHCP answer from
 `/proc/net/pnp` into `/etc/resolv.conf`, so guest DNS is configured for you.
 
 With `--net none`, which is the default, the guest gets no network device at
 all. On `qemu` that is `-nic none`.
 
-`--wait-ip` is useful with `--detach` and NAT: hull waits for the DHCP lease
-and records the address before returning. An address is not readiness.
+`--wait-ip` is useful with `--detach` on `qemu`'s vmnet NAT: hull waits for
+the DHCP lease and records the address before returning. On a gateway the
+address is static and recorded at once, and `--wait-ip` instead checks that
+the guest took the address it was given. An address is not readiness.
 
 hull generates the guest MAC. On `qemu` it falls in the `52:54:00` range.
 
@@ -52,7 +54,9 @@ hull generates the guest MAC. On `qemu` it falls in the `52:54:00` range.
 
 Only the literal string `none` is special-cased. Every other value, including a
 typo such as `--net shred`, is treated as "networking on" and silently gets a
-network device. Compare `--pull`, which rejects an unknown value.
+network device. On `vz` and `hvi` such a value without `--gateway-sock` is
+refused the same way `--net shared` is. Compare `--pull`, which rejects an
+unknown value.
 
 ### `qemu` and vmnet need privilege
 
@@ -98,6 +102,29 @@ host authority acquired above that line. Everything after only services guest
 I/O with what is already open.
 
 So the gateway is not a workaround on `hvi`. It is the design.
+
+### `vz --net shared` is refused
+
+`hull run --hypervisor vz --net shared IMAGE`, with no `--gateway-sock`, fails
+the same way:
+
+```
+--net shared cannot work on the vz hypervisor without the network gateway: vz guests are networked only through the gateway, which applies the egress policy; Apple NAT would bypass it.
+```
+
+`vz-runner` used to attach Apple NAT through `VZNATNetworkDeviceAttachment`.
+That gave the guest a route to the internet that the gateway's egress policy
+never sees, so the runner no longer offers it. It now requires either
+`--net-fd <n>`, the gateway datagram socket hull passes, or `--no-net`, and
+refuses a run that names neither.
+
+Nothing is lost for `hull compose`, which already starts a gateway per project.
+A checkpoint taken while an instance ran on Apple NAT cannot be restored; see
+[checkpoint-restore.md](checkpoint-restore.md).
+
+`vz-runner` also confines itself with a `(deny default)` Seatbelt profile once
+the VM runs, as `hvi` does. The gateway socket is an inherited descriptor, so
+the profile does not need to name it. See [backends.md](backends.md#vz).
 
 ## The user-mode gateway
 

@@ -85,7 +85,7 @@ Twenty-seven flags:
 | `--env-fd <fd>` | | read NUL-separated `KEY=VALUE` records from a descriptor of 3 or above, to EOF and at most 1 MiB. Clear `FD_CLOEXEC` first and close the write end. The values never pass through hull's own environment or argv. On macOS, a plain image on `vz` or `hvi` refuses a value with a newline. Repeatable; on Linux too |
 | `--add-host <host:ip>` | | add an entry to the guest's `/etc/hosts`. Repeatable |
 | `--stop-grace <secs>` | 10 | seconds `vz-runner` waits for the guest to answer a stop request before forcing. **No effect on `qemu`** |
-| `--wait-ip` | off | with `--detach` and NAT networking, wait for the DHCP lease and record the IP before returning |
+| `--wait-ip` | off | with `--detach`, wait before returning: on `qemu`'s vmnet NAT for the DHCP lease, to record the IP; on a gateway, to check the guest took the address it was given |
 | `--gateway-sock <path>` | | join the user-mode gateway at this control socket. Works on all three backends |
 | `--gateway-cidr <cidr>` | | static guest CIDR on the gateway subnet, for example `10.87.0.10/24` |
 | `--gui` | off | open a graphical window. `vz` only |
@@ -100,8 +100,10 @@ These fail before anything starts, rather than being documented and ignored:
 - `--pull` with any value other than `missing`, `always` or `never`
 - `--gateway-sock` without `--gateway-cidr`, and the reverse
 - `--gateway-sock` together with `--net none`
-- `--net` other than `none` on the `hvi` backend without `--gateway-sock`,
-  because hvi's built-in stack forwards no traffic. The error names the gateway
+- `--net` other than `none` on the `hvi` or `vz` backend without
+  `--gateway-sock`. hvi's built-in stack forwards no traffic, and vz guests are
+  networked only through the gateway, which applies the egress policy. The
+  error names the gateway
 - `--gui` or `--rosetta` on any backend but `vz`
 - `--max-open-files` of 0, or on any backend but `hvi`
 - `--ulimit` with an unknown name, a soft limit above the hard one, the same name twice, or `nofile` above 1048576
