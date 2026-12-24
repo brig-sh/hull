@@ -84,6 +84,12 @@ type InstanceState struct {
 	// ExitedAt is when the instance was observed to have ended; zero while
 	// running or when the end was never observed.
 	ExitedAt time.Time `json:"exitedAt,omitempty"`
+	// ReadyMs is the boot time of a foreground run in milliseconds: from
+	// StartTime to the guest agent's first answer to the readiness probe. It
+	// covers firmware, kernel, init and the agent. It is zero when the agent
+	// never answered, for detached runs and restores, and on instances an
+	// older hull created.
+	ReadyMs int64 `json:"readyMs,omitempty"`
 	// StoppedByUser records that this instance was stopped deliberately
 	// (`hull stop`), as opposed to having died. A supervisor must not
 	// restart it whatever its policy says: docker's restart manager makes the

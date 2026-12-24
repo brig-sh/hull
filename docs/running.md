@@ -137,6 +137,21 @@ needs readiness, poll for it:
 until hull exec "$ID" /bin/true 2>/dev/null; do sleep 0.2; done
 ```
 
+Each `hull exec` pings the guest agent before it starts the command. When the
+agent does not answer within 5 seconds, `exec` fails and the loop above tries
+again.
+
+A foreground `hull run` records its boot time as `readyMs` in `hull inspect`:
+the milliseconds from the VMM spawn to the guest agent's first answer. That
+covers firmware, kernel, init and the agent. hull pings the agent every 20 ms
+while the guest boots, so the number is late by at most that much. A detached
+run does not record it.
+
+```bash
+hull run --name boot --hypervisor hvi alpine:latest sleep 1
+hull inspect boot | jq .readyMs
+```
+
 With `--detach` and NAT networking, `--wait-ip` makes hull wait for the DHCP
 lease and record the address before returning. That is an address, not
 readiness either.
