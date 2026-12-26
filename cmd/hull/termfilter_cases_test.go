@@ -180,9 +180,11 @@ func TestCSIStillRequiresAProperFinalByte(t *testing.T) {
 	}
 }
 
-// A clipboard SET only overwrites what the operator was about to paste, and
-// blocking it broke copy in every TUI. A QUERY makes the terminal reply with
-// the clipboard's contents into the guest's stdin.
+// A clipboard SET replaces the host clipboard, so the operator's next paste
+// may be a command line the guest chose; bracketed paste keeps a pasted
+// newline from running it, so it still takes an Enter. Blocking the set broke
+// copy in every TUI, so it passes. A QUERY makes the terminal reply with the
+// clipboard's contents into the guest's stdin, and is dropped.
 func TestOSC52SetIsAllowedAndQueryIsNot(t *testing.T) {
 	for _, tc := range []struct{ name, in string }{
 		{"set clipboard, bel-terminated", "\x1b]52;c;aGVsbG8=\x07"},
