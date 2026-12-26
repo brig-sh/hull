@@ -31,6 +31,7 @@ import (
 	"math"
 	"net"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/containers/gvisor-tap-vsock/pkg/services/dhcp"
@@ -107,6 +108,9 @@ type Network struct {
 	members       memberSet
 	// maxMemberFrame is the longest write a member takes, 0 for no limit.
 	maxMemberFrame int
+	// closed is set before the stack stops, so that the servers on it end
+	// without reporting an error.
+	closed *atomic.Bool
 }
 
 func New(cfg Config) (*Network, error) {
@@ -135,8 +139,11 @@ func New(cfg Config) (*Network, error) {
 	}
 	divs := newDiverts(cfg.Diverts)
 	egress := newEgressState(cfg.Egress, cfg.clock, upstreamResolver(cfg), cfg.EgressRefresh)
-	fwd, err := addServices(cfg, s, ipPool, divs, egress)
+	closed := new(atomic.Bool)
+	fwd, err := addServices(cfg, s, ipPool, divs, egress, closed)
 	if err != nil {
+		closed.Store(true)
+		s.Close()
 		return nil, fmt.Errorf("cannot add network services: %w", err)
 	}
 
@@ -150,7 +157,21 @@ func New(cfg Config) (*Network, error) {
 		egressRefresh:  cfg.EgressRefresh,
 		diverts:        divs,
 		maxMemberFrame: maxMemberFrame(cfg.MTU),
+		closed:         closed,
 	}, nil
+}
+
+// Close stops the network's stack: it aborts the guests' connections and ends
+// the goroutines that process TCP, which otherwise run until the process
+// exits. Idle, they cost nothing in a release build. Built with -race for
+// arm64 they never sleep and keep every CPU busy, because the pinned gVisor's
+// race-only compare-and-swap always fails there. gVisor 1b2946c4fa59 fixes it.
+//
+// It does not wait for those goroutines, and it does not close the host
+// listeners of the forwards. The network cannot be used afterwards.
+func (n *Network) Close() {
+	n.closed.Store(true)
+	n.stack.Close()
 }
 
 // Leases returns the DHCP leases the gateway has handed out, keyed by address
@@ -345,7 +366,7 @@ func createStack(cfg Config, endpoint stack.LinkEndpoint) (*stack.Stack, error) 
 	return s, nil
 }
 
-func addServices(cfg Config, s *stack.Stack, ipPool *tap.IPPool, divs *diverts, egress *egressState) (*forwards, error) {
+func addServices(cfg Config, s *stack.Stack, ipPool *tap.IPPool, divs *diverts, egress *egressState, closed *atomic.Bool) (*forwards, error) {
 	dial := cfg.dial
 	if dial == nil {
 		dial = net.Dial
@@ -355,16 +376,16 @@ func addServices(cfg Config, s *stack.Stack, ipPool *tap.IPPool, divs *diverts, 
 	s.SetTransportProtocolHandler(tcp.ProtocolNumber, tcpForwarder(s, egress, divs, gateway, dial, rejects).HandlePacket)
 	s.SetTransportProtocolHandler(udp.ProtocolNumber, udpForwarder(s, egress, divs, gateway, dial, rejects).HandlePacket)
 
-	if err := dnsServer(cfg, s, divs, egress, rejects); err != nil {
+	if err := dnsServer(cfg, s, divs, egress, rejects, closed); err != nil {
 		return nil, err
 	}
-	if err := dhcpServer(cfg, s, ipPool); err != nil {
+	if err := dhcpServer(cfg, s, ipPool, closed); err != nil {
 		return nil, err
 	}
 	return forwardHostVM(cfg, s)
 }
 
-func dnsServer(cfg Config, s *stack.Stack, divs *diverts, egress *egressState, rejects *rejectLog) error {
+func dnsServer(cfg Config, s *stack.Stack, divs *diverts, egress *egressState, rejects *rejectLog, closed *atomic.Bool) error {
 	gatewayAddr := tcpip.AddrFrom4Slice(net.ParseIP(cfg.GatewayIP).To4())
 	udpConn, err := gonet.DialUDP(s, &tcpip.FullAddress{NIC: nicID, Addr: gatewayAddr, Port: 53}, nil, ipv4.ProtocolNumber)
 	if err != nil {
@@ -381,7 +402,7 @@ func dnsServer(cfg Config, s *stack.Stack, divs *diverts, egress *egressState, r
 		mux.HandleFunc(".", func(w dns.ResponseWriter, r *dns.Msg) { handler.handle(w, r, maxSize) })
 		srv.Handler = mux
 		go func() {
-			if err := srv.ActivateAndServe(); err != nil {
+			if err := srv.ActivateAndServe(); err != nil && !closed.Load() {
 				log.Errorf("dns: %v", err)
 			}
 		}()
@@ -399,7 +420,7 @@ func upstreamResolver(cfg Config) resolver {
 	return &net.Resolver{PreferGo: false}
 }
 
-func dhcpServer(cfg Config, s *stack.Stack, ipPool *tap.IPPool) error {
+func dhcpServer(cfg Config, s *stack.Stack, ipPool *tap.IPPool, closed *atomic.Bool) error {
 	// dhcp.New reads the subnet, the gateway address and the MTU off an
 	// upstream Configuration, so build one for it rather than widen Config.
 	server, err := dhcp.New(&gvntypes.Configuration{
@@ -411,7 +432,10 @@ func dhcpServer(cfg Config, s *stack.Stack, ipPool *tap.IPPool) error {
 		return err
 	}
 	go func() {
-		log.Error(server.Serve())
+		err := server.Serve()
+		if !closed.Load() {
+			log.Error(err)
+		}
 	}()
 	return nil
 }

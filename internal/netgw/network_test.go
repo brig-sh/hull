@@ -177,6 +177,7 @@ func testNetwork(t *testing.T) *Network {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	t.Cleanup(n.Close)
 	return n
 }
 

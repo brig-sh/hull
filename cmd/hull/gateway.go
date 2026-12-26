@@ -307,6 +307,7 @@ func runGateway(ctx context.Context, sockPath, apiPath, qemuSockPath, subnet, ga
 	if err != nil {
 		return fmt.Errorf("failed to create virtual network: %w", err)
 	}
+	defer vn.Close()
 
 	// Keep the named hosts in the rules resolved for as long as the gateway
 	// runs, so the policy follows a name whose addresses rotate.

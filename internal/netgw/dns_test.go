@@ -247,6 +247,7 @@ func TestDNSOverTheVirtualNetwork(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	t.Cleanup(n.Close)
 	m := join(t, n)
 
 	m.send(t, dnsQueryFrame(t, m, "web", dns.TypeA))
@@ -442,6 +443,7 @@ func TestEgressHostGlobEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	t.Cleanup(n.Close)
 	m := join(t, n)
 
 	// Before the lookup the address means nothing to the policy.
