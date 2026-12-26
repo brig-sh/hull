@@ -352,3 +352,50 @@ func TestClaimedListenerClosesConcurrently(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// A gateway that ends stops its network's stack. One left running costs the
+// tests after it: built with -race for arm64, an idle stack keeps every CPU
+// busy (see netgw.Network.Close).
+func TestGatewayTeardownStopsItsStack(t *testing.T) {
+	const processor = "gvisor.dev/gvisor/pkg/tcpip/transport/tcp.(*processor)"
+	sock := socketPath(t, shortSocketDir(t), "gw.sock")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- runGateway(ctx, sock, "", "", "10.87.0.0/24", "10.87.0.1", nil, nil, nil, 0, nil, nil)
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		c, err := net.Dial("unix", sock)
+		if err == nil {
+			_ = c.Close()
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the gateway did not come up on %s: %v", sock, err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// Without this the check below would pass once gVisor renamed the type.
+	if len(goroutinesOf(processor)) == 0 {
+		t.Fatalf("a running gateway has no goroutine of %s", processor)
+	}
+
+	cancel()
+	err := <-done
+	if err != nil {
+		t.Fatalf("runGateway: %v", err)
+	}
+	deadline = time.Now().Add(10 * time.Second)
+	for {
+		left := goroutinesOf(processor)
+		if len(left) == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d goroutines of the gateway's stack still run, the first:\n\n%s", len(left), left[0])
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}

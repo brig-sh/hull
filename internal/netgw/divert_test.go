@@ -217,6 +217,7 @@ func divertNetwork(t *testing.T, policy *Policy, res resolver, divs ...string) (
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	t.Cleanup(n.Close)
 	return n, dials
 }
 
@@ -739,6 +740,7 @@ func TestTheGatewayAddressAnswersOnlyWhatItServes(t *testing.T) {
 			if err != nil {
 				t.Fatalf("New: %v", err)
 			}
+			t.Cleanup(n.Close)
 			m := join(t, n)
 
 			m.send(t, dnsQueryFrame(t, m, "brig.internal", dns.TypeA))

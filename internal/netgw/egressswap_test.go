@@ -364,6 +364,7 @@ func TestEgressConnectionOpenedWhileRelaxedIsClosedAtTheRevert(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	t.Cleanup(n.Close)
 	t.Cleanup(n.RevertEgress)
 	m := join(t, n)
 
@@ -404,6 +405,7 @@ func TestEgressSwapAppliesToDNS(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	t.Cleanup(n.Close)
 	t.Cleanup(n.RevertEgress)
 	m := join(t, n)
 

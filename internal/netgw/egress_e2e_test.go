@@ -215,6 +215,7 @@ func TestEgressCIDRCarriesRealBytes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	t.Cleanup(n.Close)
 	m := join(t, n)
 
 	client := newTCPClient(m, host, server.port(), 40001)
@@ -255,6 +256,7 @@ func TestEgressHostGlobCarriesRealBytesAfterResolving(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	t.Cleanup(n.Close)
 	m := join(t, n)
 
 	// The address is known to the test but not to the policy: nothing has
@@ -308,6 +310,7 @@ func TestEgressRefreshedHostCarriesRealBytes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	t.Cleanup(n.Close)
 	m := join(t, n)
 
 	policy.RefreshHosts(t.Context(), res, time.Minute)

@@ -61,6 +61,7 @@ func filteredNetwork(t *testing.T, policy *Policy) (*Network, chan dialed) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	t.Cleanup(n.Close)
 	return n, dials
 }
 
