@@ -319,21 +319,21 @@ func writeAllToStdout(_ bytes: [UInt8]) {
 /// A terminal is not a display: several sequences ask it a question, and the
 /// answer is written into the tty input buffer, where the next reader picks it
 /// up. In foreground `hull run` the guest's serial console is wired straight to
-/// that terminal, so a guest emitting OSC 52 gets the host clipboard, and a
-/// guest that sets the window title (OSC 2) and then asks for it back (CSI 21 t)
-/// gets a line of text of its choosing delivered as if the operator had typed
-/// it.
+/// that terminal, so a guest emitting an OSC 52 query gets the host clipboard,
+/// and a guest that sets the window title (OSC 2) and then asks for it back
+/// (CSI 21 t) gets a line of text of its choosing delivered as if the operator
+/// had typed it.
 ///
 /// The policy matches hull's `exec` filter byte for byte, and is deliberately
 /// narrow so a TUI still works: colour, cursor movement, scroll regions, mouse
-/// tracking, bracketed paste and the alternate screen pass through. Dropped
-/// are OSC 52 and OSC 1337, palette queries (OSC 4/5/10-21 carrying "?"),
-/// CSI c / CSI n / CSI > q / CSI $ p / CSI x identity and status queries, the
-/// CSI t window operations other than the 22 and 23 title-stack pair, ESC Z,
-/// every DCS/SOS/PM/APC string (tmux and screen forward those verbatim to the
-/// outer terminal, which would bypass this filter), and C1 controls appearing
-/// where a UTF-8 lead byte belongs -- 0x9B, 0x9D and 0x90 are the 8-bit
-/// spelling of CSI, OSC and DCS.
+/// tracking, bracketed paste, OSC 52 clipboard writes and the alternate screen
+/// pass through. An OSC 52 query is dropped, as are OSC 1337, palette queries
+/// (OSC 4/5/10-21 carrying "?"), CSI c / CSI n / CSI > q / CSI $ p / CSI x
+/// identity and status queries, the CSI t window operations other than the 22
+/// and 23 title-stack pair, ESC Z, every DCS/SOS/PM/APC string (tmux and screen
+/// forward those verbatim to the outer terminal, which would bypass this
+/// filter), and C1 controls appearing where a UTF-8 lead byte belongs -- 0x9B,
+/// 0x9D and 0x90 are the 8-bit spelling of CSI, OSC and DCS.
 struct TerminalSanitizer {
     // Bytes held back because an escape sequence or a rune was split across
     // writes. Bounded: an unterminated string sequence must not buffer the
@@ -621,9 +621,11 @@ struct TerminalSanitizer {
         }
         if code == 52 {
             // Clipboard. A SET is how every TUI copies, and refusing it broke
-            // copy/paste for real users; the worst it does is overwrite what
-            // you were about to paste. A QUERY makes the terminal reply with
-            // the clipboard's contents into the guest's stdin, which hands the
+            // copy/paste for real users. A set replaces the host clipboard, so
+            // the operator's next paste may be a command line the guest chose;
+            // bracketed paste keeps a pasted newline from running it, so it
+            // still takes an Enter. A QUERY makes the terminal reply with the
+            // clipboard's contents into the guest's stdin, which hands the
             // sandbox whatever the operator last copied, and stays refused.
             //
             // Shape: OSC 52 ; <selector> ; <data>, where "?" is the query.
@@ -851,10 +853,11 @@ class VZManager: NSObject, VZVirtualMachineDelegate {
         // Serial console — stdin goes straight to the guest, but the guest's
         // output only reaches an interactive terminal through the filter (see
         // TerminalSanitizer): in foreground `hull run` this file handle is the
-        // operator's own tty, and a guest that emits an OSC 52 or a device
-        // status query would otherwise have the terminal type the answer back
-        // into the input buffer. A redirected stdout is passed through
-        // untouched, so captured console logs are byte-for-byte as before.
+        // operator's own tty, and a guest that emits an OSC 52 clipboard query
+        // or a device status query would otherwise have the terminal type the
+        // answer back into the input buffer. A redirected stdout is passed
+        // through untouched, so captured console logs are byte-for-byte as
+        // before.
         let serialConfig = VZVirtioConsoleDeviceSerialPortConfiguration()
         let serialAttachment = VZFileHandleSerialPortAttachment(
             fileHandleForReading: FileHandle.standardInput,

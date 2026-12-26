@@ -202,9 +202,22 @@ available there.
 
 ### Guest output does odd things to your terminal
 
-hull puts a filter between guest output and your terminal, which blocks OSC 52
-clipboard reads, DCS passthrough and cursor-position queries. If the filter is
-in the way:
+hull puts a filter between guest output and your terminal. OSC 52 clipboard
+writes pass, while clipboard reads (queries), DCS passthrough and
+cursor-position queries are blocked. A write is how vim, tmux and coding
+agents copy, and blocking it broke copy/paste.
+
+A write still has a cost. It replaces what is on the host clipboard, so your
+next paste may not be what you copied. Pasted into a host shell, that is a
+command line the guest chose. Bracketed paste, on by default in zsh and in
+bash 5.1 and later, keeps a pasted newline from running it, so it still takes
+an Enter.
+
+`hvi`'s console drops OSC 52 writes as well. Copying from a guest TUI works
+with `hull exec` and with a foreground `hull run` on `vz`, but not with a
+foreground `hull run` on `hvi`; use `hull exec` to copy there.
+
+If the filter is in the way:
 
 ```bash
 HULL_TERMINAL_FILTER=off hull run ...

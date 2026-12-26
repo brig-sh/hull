@@ -24,7 +24,8 @@ import (
 // Everything a guest prints lands on the operator's terminal, and some escape
 // sequences make a terminal type a reply into its input buffer. urunit's
 // termfilter drops those and documents the policy; hull wraps it with its own
-// switch.
+// switch. OSC 52 clipboard writes pass so TUIs can copy; clipboard queries
+// are dropped so a guest cannot read the host clipboard.
 
 // guestTerminalWriter wraps f in the filter when f is an interactive terminal,
 // and returns f unchanged otherwise.
