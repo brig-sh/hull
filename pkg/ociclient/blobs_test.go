@@ -38,7 +38,9 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/empty"
 	"github.com/google/go-containerregistry/pkg/v1/mutate"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
+	"github.com/google/go-containerregistry/pkg/v1/static"
 	gcrtarball "github.com/google/go-containerregistry/pkg/v1/tarball"
+	"github.com/google/go-containerregistry/pkg/v1/types"
 )
 
 // blobRegistry serves images from an in-memory registry and counts the GETs
@@ -201,6 +203,78 @@ func TestPullReplacesAStoredBlobOfTheWrongSize(t *testing.T) {
 	}
 	if got, err := os.ReadFile(filepath.Join(s.RootDir(), "images", res.Digest, "rootfs", testFileName)); err != nil || string(got) != "content" {
 		t.Errorf("rootfs holds %q (%v)", got, err)
+	}
+}
+
+// A stored blob of the right size with other contents is not the layer
+// either. A zeroed gzip layer fails to unpack; an uncompressed one with a
+// changed byte unpacks without an error, into the wrong file.
+func TestPullReplacesAStoredBlobWithTheWrongContents(t *testing.T) {
+	var raw bytes.Buffer
+	tw := tar.NewWriter(&raw)
+	if err := tw.WriteHeader(&tar.Header{Name: testFileName, Mode: 0o644, Size: 7, Typeflag: tar.TypeReg}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(tw, "content"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name   string
+		layer  v1.Layer
+		damage func([]byte) []byte
+	}{
+		{"zeroed gzip", testLayer(t, "content"), func(b []byte) []byte { return make([]byte, len(b)) }},
+		{"changed tar", static.NewLayer(raw.Bytes(), types.OCIUncompressedLayer), func(b []byte) []byte {
+			return bytes.Replace(b, []byte("content"), []byte("c0ntent"), 1)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newBlobRegistry(t)
+			ref := r.push(t, "app/damaged", tc.layer)
+			c, s := newClient(t)
+			d, err := tc.layer.Digest()
+			if err != nil {
+				t.Fatal(err)
+			}
+			rc, err := tc.layer.Compressed()
+			if err != nil {
+				t.Fatal(err)
+			}
+			good, err := io.ReadAll(rc)
+			_ = rc.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			bad := tc.damage(good)
+			if len(bad) != len(good) || bytes.Equal(bad, good) {
+				t.Fatal("the damaged blob must differ from the layer and have its size")
+			}
+			if err := os.MkdirAll(s.BlobDir(), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			blob := filepath.Join(s.BlobDir(), d.Hex)
+			if err := os.WriteFile(blob, bad, 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			res, err := c.Pull(context.Background(), ref)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if n := r.getsOf(t, tc.layer); n != 1 {
+				t.Errorf("the layer was downloaded %d times, want 1", n)
+			}
+			if got, err := os.ReadFile(blob); err != nil || !bytes.Equal(got, good) {
+				t.Errorf("the store still holds the damaged layer (%v)", err)
+			}
+			if got, err := os.ReadFile(filepath.Join(s.RootDir(), "images", res.Digest, "rootfs", testFileName)); err != nil || string(got) != "content" {
+				t.Errorf("rootfs holds %q (%v)", got, err)
+			}
+		})
 	}
 }
 

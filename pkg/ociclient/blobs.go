@@ -50,10 +50,9 @@ func (c *Client) blobDir() string {
 // returns the layers read from those files.
 //
 // A blob is only renamed into place after its size and digest match the
-// manifest, so a file under its digest is a complete, checked copy. A layer
-// that an earlier pull fetched is read from that file, and an image update
-// downloads only the layers that changed. Missing blobs download
-// blobConcurrency at a time.
+// manifest, and one that an earlier pull fetched is checked again before it is
+// reused. An image update downloads only the layers that changed. Missing
+// blobs download blobConcurrency at a time.
 func (c *Client) fetchBlobs(ctx context.Context, layers []v1.Layer) ([]v1.Layer, error) {
 	dir := c.blobDir()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -134,8 +133,8 @@ func (c *Client) fetchBlobs(ctx context.Context, layers []v1.Layer) ([]v1.Layer,
 }
 
 // storedBlob returns the layer as read from the store's copy, and whether
-// that copy is there. A file of another size is not the layer, and is
-// replaced by the download.
+// that copy is there. A file of another size or digest is not the layer, and
+// is replaced by the download.
 func (c *Client) storedBlob(l v1.Layer) (v1.Layer, bool, error) {
 	digest, err := l.Digest()
 	if err != nil {
@@ -163,7 +162,32 @@ func (c *Client) storedBlob(l v1.Layer) (v1.Layer, bool, error) {
 	if err != nil {
 		return nil, false, err
 	}
+	// Checked before anything reads the blob: an uncompressed layer can be
+	// damaged and still unpack without an error.
+	if have {
+		if err := verifyBlob(path, digest); err != nil {
+			log.Warnf("stored layer %s cannot be used, downloading it again: %v", digest, err)
+			have = false
+		}
+	}
 	return bl, have, nil
+}
+
+// verifyBlob checks the contents of a stored blob against its digest.
+func verifyBlob(path string, want v1.Hash) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	h := sha256.New()
+	if _, err := io.CopyBuffer(h, f, make([]byte, layerReadBuffer)); err != nil {
+		return err
+	}
+	if got := hex.EncodeToString(h.Sum(nil)); got != want.Hex {
+		return fmt.Errorf("its contents have digest sha256:%s", got)
+	}
+	return nil
 }
 
 // downloadBlob writes one layer into the store, retrying a transport
@@ -216,6 +240,11 @@ func (c *Client) downloadBlobOnce(l v1.Layer, progress func(int)) error {
 	defer func() { _ = os.Remove(tmp) }()
 	h := sha256.New()
 	n, err := io.Copy(io.MultiWriter(out, h, progressWriter(progress)), io.LimitReader(rc, size+1))
+	// Without the sync, a crash after the rename can leave a file of the right
+	// size with no contents.
+	if err == nil {
+		err = out.Sync()
+	}
 	if cerr := out.Close(); err == nil {
 		err = cerr
 	}

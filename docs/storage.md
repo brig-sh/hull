@@ -525,7 +525,9 @@ On macOS a pull first keeps the image's compressed layers in
 `<store>/blobs/sha256/`, one file per layer digest. A layer is renamed into
 place only after its size and digest match the manifest, and a pull downloads
 only the layers the store does not hold yet, four at a time. An image update
-that changes a few layers downloads those layers alone.
+that changes a few layers downloads those layers alone. A stored layer is
+checked against its digest before a pull reuses it, and a damaged one is
+downloaded again.
 
 The pull then builds `rootfs/` and `rootfs.ext4` from those files at the same
 time. `rootfs.ext4` comes straight from the layer tars, with the ownership,
