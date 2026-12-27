@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sort"
 	"strings"
 
 	"github.com/Microsoft/hcsshim/ext4/tar2ext4"
@@ -48,6 +49,11 @@ type LowerInfo struct {
 	// Captured maps each requested path (cleaned, no leading slash) that
 	// is a regular file in the merged tree to its contents.
 	Captured map[string][]byte
+	// NotCaptured lists the requested paths (cleaned, sorted) that the
+	// merged tree has but Captured does not: a symlink, a path under a
+	// symlinked directory, or anything else that is not a regular file. A
+	// path in neither is not in the image.
+	NotCaptured []string
 }
 
 // BuildLower writes a read-only ext4 image of the merged layers to w.
@@ -108,6 +114,12 @@ func BuildLower(w io.ReadWriteSeeker, layers []Layer, opt LowerOptions) (LowerIn
 	if err != nil {
 		return info, err
 	}
+	for name := range capSet {
+		if _, ok := info.Captured[name]; !ok && flat.has(name) {
+			info.NotCaptured = append(info.NotCaptured, name)
+		}
+	}
+	sort.Strings(info.NotCaptured)
 	info.Entries = flat.Len()
 	info.ImageSize = size
 	return info, nil
