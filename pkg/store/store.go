@@ -319,16 +319,13 @@ func (s *Store) RefreshImage(digest string, metadata *ImageMetadata) error {
 	// A directory with no rootfs is not an image, whatever else it holds: an
 	// older hull's SaveImage left images/<digest> with only image.json when
 	// it raced an rmi. A pull that kept it for a live holder would keep it for
-	// good. Only the rootfs is checked: a rootfs from an older unpack schema
-	// is still the tree a running guest booted on.
-	rootfs, err := os.Stat(filepath.Join(imageDir, "rootfs"))
+	// good. The unpack schema is not checked: a rootfs from an older one is
+	// still the tree a running guest booted on.
+	tree, err := hasImageTree(imageDir)
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("%w: %s has no rootfs", ErrImageNotFound, digest)
-		}
 		return err
 	}
-	if !rootfs.IsDir() {
+	if !tree {
 		return fmt.Errorf("%w: %s has no rootfs", ErrImageNotFound, digest)
 	}
 	return WriteImageMetadata(imageDir, metadata)
@@ -387,7 +384,8 @@ func isStagingDir(name string) bool {
 }
 
 // ImageComplete reports whether a cached image is actually usable, i.e. both
-// its metadata and its unpacked rootfs are present.
+// its metadata and its unpacked rootfs are present, or in place of the rootfs
+// the ext4 image and the files WriteBootFiles saved.
 //
 // Metadata alone is not enough. An interrupted pull can leave image.json
 // behind with no rootfs (os.RemoveAll of a large rootfs is not instant, and
@@ -406,8 +404,7 @@ func imageDirComplete(imageDir string) bool {
 	if _, err := os.Stat(filepath.Join(imageDir, "image.json")); err != nil {
 		return false
 	}
-	fi, err := os.Stat(filepath.Join(imageDir, "rootfs"))
-	if err != nil || !fi.IsDir() {
+	if tree, err := hasImageTree(imageDir); err != nil || !tree {
 		return false
 	}
 	// A rootfs unpacked by an older hull is present and readable but does not
