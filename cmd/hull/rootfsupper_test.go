@@ -111,3 +111,22 @@ func TestOverlayBlockLayoutRefusesANonStoreRootfs(t *testing.T) {
 		t.Error("a store image rootfs was not recognised")
 	}
 }
+
+// Only an overlay-block container boot can do without the unpacked tree.
+func TestBootsFromLower(t *testing.T) {
+	for _, tc := range []struct {
+		mode, rootfsType string
+		container, want  bool
+	}{
+		{rootfsModeOverlayBlock, "", true, true},
+		{rootfsModeOverlayBlock, "virtiofs", true, true},
+		{rootfsModeOverlayBlock, "block", true, false},
+		{rootfsModeOverlayBlock, "", false, false},
+		{"", "", true, false},
+	} {
+		t.Setenv("HULL_ROOTFS_MODE", tc.mode)
+		if got := bootsFromLower(tc.container, tc.rootfsType); got != tc.want {
+			t.Errorf("mode %q, type %q, container %v: %v, want %v", tc.mode, tc.rootfsType, tc.container, got, tc.want)
+		}
+	}
+}
