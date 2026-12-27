@@ -102,7 +102,8 @@ and no egress rule applies to it.
 With --api the gateway serves /forwards on that socket, which publishes a
 guest port and withdraws it again while the guest is running. GET lists what
 is published, POST takes {protocol, local, remote}, and DELETE takes protocol
-and local as query parameters.
+and local as query parameters. With protocol unix, local is the absolute path
+of a socket the gateway makes, mode 0600, and removes when it stops.
 
 With --api the gateway also serves /egress, which puts another egress policy
 in force until a deadline and then goes back to the one it started with. PUT
@@ -148,7 +149,7 @@ reset (TCP) or dropped (UDP).`),
 			&cli.StringFlag{Name: "qemu-socket", Usage: "unix socket for the QEMU stream netdev, used by both the QEMU and HVI backends (default: --socket plus .qemu)"},
 			&cli.StringFlag{Name: "subnet", Value: "10.87.0.0/24", Usage: "virtual subnet CIDR"},
 			&cli.StringFlag{Name: "gateway-ip", Value: "10.87.0.1", Usage: "gateway IP on the subnet"},
-			&cli.StringSliceFlag{Name: "forward", Usage: "host port forward, hostaddr:port=guestip:port (repeatable)"},
+			&cli.StringSliceFlag{Name: "forward", Usage: "host port forward, hostaddr:port=guestip:port, or unix:/abs/socket=guestip:port for a socket only this user can open (repeatable)"},
 			&cli.StringSliceFlag{Name: "host", Usage: "static DNS A record served by the gateway, name=ip (repeatable)"},
 			&cli.StringFlag{Name: "egress-default", Usage: "verdict for a connection no egress rule matches, allow or deny; without it egress is unfiltered"},
 			&cli.StringSliceFlag{Name: "egress-allow", Usage: "egress allow rule, host=<glob> or cidr=<cidr> (repeatable)"},
@@ -236,6 +237,9 @@ type gatewayCapabilities struct {
 	DivertLinkLocal bool `json:"divertLinkLocal"`
 	// Cut is --cut and the /cut route.
 	Cut bool `json:"cut"`
+	// ForwardUnix is a --forward, and a POST to /forwards, whose local end is
+	// a Unix socket. The value is read from the parser both go through.
+	ForwardUnix bool `json:"forwardUnix"`
 }
 
 // linkLocalDivert is the --divert the report asks the gateway's own parser
@@ -243,8 +247,11 @@ type gatewayCapabilities struct {
 // reset exists for, so a parser that takes it takes the range.
 const linkLocalDivert = "169.254.169.254:80=/divert.sock"
 
+// unixForward is the --forward the report asks the gateway's own parser about.
+const unixForward = "unix:/forward.sock=10.87.0.2:80"
+
 // gatewayCapabilitiesOf reads the capabilities of gw, a network-gateway
-// command. It parses one --divert value and starts nothing.
+// command. It parses one --divert and one --forward value and starts nothing.
 func gatewayCapabilitiesOf(gw *cli.Command) gatewayCapabilities {
 	has := func(name string) bool {
 		for _, f := range gw.Flags {
@@ -263,6 +270,10 @@ func gatewayCapabilitiesOf(gw *cli.Command) gatewayCapabilities {
 	if c.Divert {
 		_, err := netgw.ParseDiverts([]string{linkLocalDivert})
 		c.DivertLinkLocal = err == nil
+	}
+	if has("forward") {
+		_, err := netgw.ParseForward(unixForward)
+		c.ForwardUnix = err == nil
 	}
 	return c
 }
@@ -313,6 +324,7 @@ func runGateway(ctx context.Context, sockPath, apiPath, qemuSockPath, subnet, ga
 		GatewayIP:         gatewayIP,
 		GatewayMacAddress: "5a:94:ef:e4:0c:dd",
 		Forwards:          forwards,
+		ListenUnix:        claimForwardSocket,
 		DNSZones:          dns,
 		Egress:            policy,
 		EgressRefresh:     egressRefresh,
@@ -323,6 +335,7 @@ func runGateway(ctx context.Context, sockPath, apiPath, qemuSockPath, subnet, ga
 		return fmt.Errorf("failed to create virtual network: %w", err)
 	}
 	defer vn.Close()
+	defer vn.CloseUnixForwards()
 
 	// Keep the named hosts in the rules resolved for as long as the gateway
 	// runs, so the policy follows a name whose addresses rotate.
@@ -796,8 +809,9 @@ func unlockSocketClaim(f *os.File) {
 // claimOwnerOnlyUnixSocket claims path the way claimUnixSocket does, and
 // leaves it readable and writable by its owner alone.
 //
-// Only the API socket takes this. It publishes host ports, so its mode is the
-// gate on who may, and net.Listen leaves whatever the umask leaves -- under
+// The API socket takes this, and so does the socket of a unix forward; see
+// claimForwardSocket. The API publishes host ports, so its mode is the gate on
+// who may, and net.Listen leaves whatever the umask leaves -- under
 // umask 000, any user on the machine. The control and QEMU sockets are what a
 // member connects to, and what may reach those is not this function's to
 // narrow.
@@ -825,16 +839,31 @@ func unlockSocketClaim(f *os.File) {
 // Returns an error when another process holds path, when path or the staged
 // name is too long for a socket, or when the socket cannot be bound,
 // restricted or linked.
-func claimOwnerOnlyUnixSocket(path string) (l net.Listener, err error) {
+func claimOwnerOnlyUnixSocket(path string) (net.Listener, error) {
+	return claimOwnerOnly("gateway API", path, "pass a shorter --api path",
+		"pass an --api path in a shorter directory", "pass an --api path in a directory this user can write")
+}
+
+// claimForwardSocket claims the socket of a unix forward as the API socket is
+// claimed. Whoever can open it reaches the guest's port, so it is its owner's
+// alone, and a path that something else holds is refused.
+func claimForwardSocket(path string) (net.Listener, error) {
+	return claimOwnerOnly("forward", path, "use a shorter socket path",
+		"use a socket path in a shorter directory", "use a socket path in a directory this user can write")
+}
+
+// claimOwnerOnly is claimOwnerOnlyUnixSocket for the socket what names in an
+// error. The last three are what the caller can do about a path that is too
+// long, one too long to stage, and a directory this user cannot write.
+func claimOwnerOnly(what, path, shorten, inShorterDir, move string) (l net.Listener, err error) {
 	// The same claim lock as claimUnixSocket: clearing a stale socket and
 	// linking the new one are separate steps too.
-	const remedy = "pass a shorter --api path"
-	if err := checkClaimableSocketPath("gateway API", path, remedy); err != nil {
+	if err := checkClaimableSocketPath(what, path, shorten); err != nil {
 		return nil, err
 	}
 	// Beside path rather than in TMPDIR: link works within one filesystem.
 	parent := filepath.Dir(path)
-	if err := checkStagedSocketPath(path, parent); err != nil {
+	if err := checkStagedSocketPath(what, path, parent, inShorterDir); err != nil {
 		return nil, err
 	}
 	lock, err := lockSocketClaim(path)
@@ -846,15 +875,14 @@ func claimOwnerOnlyUnixSocket(path string) (l net.Listener, err error) {
 			unlockSocketClaim(lock)
 		}
 	}()
-	if err := clearStaleUnixSocket("gateway API", path, remedy); err != nil {
+	if err := clearStaleUnixSocket(what, path, shorten); err != nil {
 		return nil, err
 	}
 	dir, err := os.MkdirTemp(parent, stagingPrefix)
 	if err != nil {
 		// The directory, not the name inside it that MkdirTemp invented and
 		// the caller cannot act on.
-		return nil, fmt.Errorf("cannot stage the gateway API socket in %s: %w\n"+
-			"pass an --api path in a directory this user can write", parent, bareErr(err))
+		return nil, fmt.Errorf("cannot stage the %s socket in %s: %w\n%s", what, parent, bareErr(err), move)
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
 
@@ -874,7 +902,7 @@ func claimOwnerOnlyUnixSocket(path string) (l net.Listener, err error) {
 	return newClaimedListener(l.(*net.UnixListener), path, lock), nil
 }
 
-// stagingPrefix names the directory the API socket is bound in before it is
+// stagingPrefix names the directory an owner-only socket is bound in before it is
 // linked to the path a caller gave.
 const stagingPrefix = ".hull-api"
 
@@ -886,7 +914,7 @@ const stagedSocketName = "s"
 // separators.
 const stagedSocketOverhead = len(stagingPrefix) + 10 + len(stagedSocketName) + 2
 
-// checkStagedSocketPath rejects an API socket path whose directory leaves no
+// checkStagedSocketPath rejects the path of a staged socket whose directory leaves no
 // room to stage it.
 //
 // The refusal names the path the caller gave and the length staging needs.
@@ -897,15 +925,14 @@ const stagedSocketOverhead = len(stagingPrefix) + 10 + len(stagedSocketName) + 2
 // # Errors
 //
 // Returns an error when the staged path would exceed what the kernel binds.
-func checkStagedSocketPath(path, parent string) error {
+func checkStagedSocketPath(what, path, parent, remedy string) error {
 	staged := len(parent) + stagedSocketOverhead
 	if staged <= unixSocketPathMax {
 		return nil
 	}
-	return fmt.Errorf("gateway API socket path is %d bytes and staging it needs %d, "+
-		"over the %d a unix socket takes on this OS: %s\n"+
-		"pass an --api path in a shorter directory",
-		len(path), staged, unixSocketPathMax, path)
+	return fmt.Errorf("%s socket path is %d bytes and staging it needs %d, "+
+		"over the %d a unix socket takes on this OS: %s\n%s",
+		what, len(path), staged, unixSocketPathMax, path, remedy)
 }
 
 // bareErr strips the path a syscall wrapper repeats back, leaving the reason.

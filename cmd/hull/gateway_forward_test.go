@@ -52,17 +52,13 @@ func (f *fakeForwards) Expose(fwd netgw.Forward) (netgw.Forward, error) {
 	//
 	// Two calls because one will not do it. ParseTarget reads the protocol
 	// and the local address, and ParseForward reads the remote -- but only
-	// through a rendered spec, and Forward.String renders every protocol that
-	// is not udp as tcp, so an sctp forward would come back accepted.
+	// through a rendered spec, and Forward.String renders a protocol it does
+	// not know as tcp, so an sctp forward would come back accepted.
 	protocol, local, err := netgw.ParseTarget(fwd.Protocol, fwd.Local)
 	if err != nil {
 		return netgw.Forward{}, err
 	}
-	spec := local + "=" + fwd.Remote
-	if protocol == "udp" {
-		spec = "udp:" + spec
-	}
-	parsed, err := netgw.ParseForward(spec)
+	parsed, err := netgw.ParseForward(netgw.Forward{Protocol: protocol, Local: local, Remote: fwd.Remote}.String())
 	if err != nil {
 		return netgw.Forward{}, err
 	}

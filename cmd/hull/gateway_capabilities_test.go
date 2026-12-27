@@ -18,11 +18,16 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/urfave/cli/v3"
+
+	"github.com/brig-sh/hull/internal/netgw"
 )
 
 // gatewayFlagKeys pairs each gateway flag a caller asks about with the key
@@ -185,5 +190,44 @@ func TestCapabilitiesReportExecTTYSignals(t *testing.T) {
 	}
 	if capabilitiesOf(&cli.Command{Name: "hull"}).Exec != nil {
 		t.Error("a tree with no exec reports an exec capability")
+	}
+}
+
+// A gateway without --forward has no forward from a Unix socket either. The
+// flag has no key of its own in the report, so gatewayFlagKeys does not cover
+// it.
+func TestForwardUnixDropsWithTheForwardFlag(t *testing.T) {
+	gw := networkGatewayCommand()
+	gw.Flags = slices.DeleteFunc(gw.Flags, func(f cli.Flag) bool {
+		return slices.Contains(f.Names(), "forward")
+	})
+	if got := reportedGateway(t, &cli.Command{Name: "hull", Commands: []*cli.Command{gw}}); got["forwardUnix"] {
+		t.Error("a gateway without --forward still reports forwardUnix")
+	}
+}
+
+// forwardUnix has to agree with what the gateway does with one. The path holds
+// a regular file, so a gateway that takes a unix forward gets as far as
+// refusing the file, and one that does not refuses the spec. Either way it
+// starts nothing, and the file is still there.
+func TestForwardUnixAgreesWithTheGateway(t *testing.T) {
+	dir := shortSocketDir(t)
+	path := filepath.Join(dir, "db.sock")
+	if err := os.WriteFile(path, []byte("mine"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := runGatewayCommand(t, "--forward", "unix:"+path+"=10.87.0.2:5432")
+	if err == nil {
+		t.Fatal("the gateway started with a forward on a path that holds a file")
+	}
+	accepts := errors.Is(err, netgw.ErrForwardExists)
+	if !accepts && !errors.Is(err, netgw.ErrForwardInvalid) {
+		t.Fatalf("the gateway refused with %q, which is neither the file nor the spec", err)
+	}
+	if got := reportedGateway(t, newApp()); !got["forwardUnix"] || got["forwardUnix"] != accepts {
+		t.Fatalf("capabilities.gateway.forwardUnix = %v, but the gateway answered %q", got["forwardUnix"], err)
+	}
+	if b, err := os.ReadFile(path); err != nil || string(b) != "mine" {
+		t.Fatalf("the file at the path is %q, %v", b, err)
 	}
 }

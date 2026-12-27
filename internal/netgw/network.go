@@ -70,6 +70,10 @@ type Config struct {
 	// Forwards are the host listeners the gateway starts with. More can be
 	// installed on a running gateway; see forward.go.
 	Forwards []Forward
+	// ListenUnix binds the socket of a unix forward at path. It must refuse a
+	// path that something holds, and give the socket its owner's mode before it
+	// answers at path. Nil refuses every unix forward.
+	ListenUnix func(path string) (net.Listener, error)
 	// DNSZones are records the gateway's own resolver answers from.
 	DNSZones []gvntypes.Zone
 	// Egress is the policy every connection out of the virtual network is
@@ -306,6 +310,10 @@ func (n *Network) forgetDeparted() {
 // gateway is the only process that can reach a guest's listening port, so
 // this is how healthchecks are run.
 func (n *Network) DialContextTCP(ctx context.Context, addr string) (net.Conn, error) {
+	return dialFromStack(ctx, n.stack, addr)
+}
+
+func dialFromStack(ctx context.Context, s *stack.Stack, addr string) (net.Conn, error) {
 	host, portString, err := net.SplitHostPort(addr)
 	if err != nil {
 		return nil, err
@@ -318,7 +326,7 @@ func (n *Network) DialContextTCP(ctx context.Context, addr string) (net.Conn, er
 	if ip == nil || ip.To4() == nil {
 		return nil, errors.New("invalid address, must be an IPv4 address")
 	}
-	return gonet.DialContextTCP(ctx, n.stack, tcpip.FullAddress{
+	return gonet.DialContextTCP(ctx, s, tcpip.FullAddress{
 		NIC:  nicID,
 		Addr: tcpip.AddrFrom4Slice(ip.To4()),
 		Port: uint16(port),
@@ -446,9 +454,11 @@ func dhcpServer(cfg Config, s *stack.Stack, ipPool *tap.IPPool, closed *atomic.B
 // forwardHostVM installs the forwards the gateway was started with, and hands
 // back the set so more can be installed while it runs.
 func forwardHostVM(cfg Config, s *stack.Stack) (*forwards, error) {
-	set := newForwards(forwarder.NewPortsForwarder(s))
+	dial := func(ctx context.Context, addr string) (net.Conn, error) { return dialFromStack(ctx, s, addr) }
+	set := newForwards(forwarder.NewPortsForwarder(s), dial, cfg.ListenUnix)
 	for _, f := range cfg.Forwards {
 		if _, err := set.expose(f); err != nil {
+			set.closeAllUnix()
 			return nil, err
 		}
 	}
