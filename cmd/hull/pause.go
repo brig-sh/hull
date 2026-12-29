@@ -56,7 +56,7 @@ func requireNotPaused(proc vmmProcess, state *store.InstanceState) error {
 	}
 	if !pauseBackend(state.Backend) {
 		// hull resume refuses this backend, so do not point at it.
-		return fmt.Errorf("instance's VMM process %d is stopped, and hull cannot resume this backend: continue it with kill -CONT %d", state.PID, state.PID)
+		return fmt.Errorf("instance's VMM process %d is stopped, or its state cannot be read, and hull cannot resume this backend: if it is stopped, continue it with kill -CONT %d", state.PID, state.PID)
 	}
 	return errPaused
 }
