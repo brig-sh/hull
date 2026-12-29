@@ -123,7 +123,7 @@ func execCapture(s *store.Store, instanceID string, argv, env []string, user str
 	if state.Status != "running" {
 		return 0, "", fmt.Errorf("instance %s is not running (status: %s)", instanceID, state.Status)
 	}
-	if err := requireNotPaused(state); err != nil {
+	if err := requireNotPaused(hostVMM, state); err != nil {
 		return 0, "", err
 	}
 	sockPath := s.InstanceAgentSocket(instanceID)

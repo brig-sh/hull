@@ -43,6 +43,7 @@ type fakeVMM struct {
 	deaf      bool  // SIGSTOP and SIGCONT change nothing
 	readErr   error // what stopped returns
 	signals   []syscall.Signal
+	onSignal  func() // runs after a signal has taken effect
 }
 
 func (f *fakeVMM) isVMM(int, *store.InstanceState) bool { return f.alive && !f.stranger }
@@ -57,6 +58,9 @@ func (f *fakeVMM) signal(_ int, sig syscall.Signal) error {
 		f.isStopped = true
 	case sig == syscall.SIGCONT:
 		f.isStopped = false
+	}
+	if f.onSignal != nil {
+		f.onSignal()
 	}
 	return nil
 }
@@ -152,12 +156,49 @@ func TestPauseNotConfirmedLeavesAnHonestRecord(t *testing.T) {
 		s := pauseStore(t, hviRecord(pause))
 		proc := &fakeVMM{alive: true, isStopped: !pause, deaf: true}
 		err := setPaused(s, proc, "web", pause, 50*time.Millisecond)
+		want += `; the VMM may be stopped, and "hull resume web" continues it`
 		if err == nil || err.Error() != want {
 			t.Fatalf("error %v, want %q", err, want)
 		}
 		if got := savedRecord(t, s).Paused; got == pause {
 			t.Errorf("Paused = %v, but the process reads stopped = %v", got, !pause)
 		}
+	}
+}
+
+// A failure after SIGSTOP leaves the VMM stopped: the error says how to
+// continue it, and nothing sends SIGCONT.
+func TestPauseThatFailsAfterSIGSTOPNamesResume(t *testing.T) {
+	for name, broken := range map[string]func(*testing.T, *store.Store, *fakeVMM){
+		"read-back fails": func(_ *testing.T, _ *store.Store, p *fakeVMM) {
+			p.readErr = errors.New("ps failed")
+		},
+		"record write fails": func(t *testing.T, s *store.Store, _ *fakeVMM) {
+			if err := os.Chmod(s.InstanceDir("web"), 0o500); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if name == "record write fails" && os.Geteuid() == 0 {
+				t.Skip("root writes into a read-only directory")
+			}
+			s := pauseStore(t, hviRecord(false))
+			t.Cleanup(func() { _ = os.Chmod(s.InstanceDir("web"), 0o700) })
+			proc := &fakeVMM{alive: true}
+			proc.onSignal = func() { broken(t, s, proc) }
+			err := setPaused(s, proc, "web", true, 50*time.Millisecond)
+			if err == nil || !strings.Contains(err.Error(), `"hull resume web" continues it`) ||
+				!strings.Contains(err.Error(), "may be stopped") {
+				t.Fatalf("error %v", err)
+			}
+			if !slices.Equal(proc.signals, []syscall.Signal{syscall.SIGSTOP}) {
+				t.Errorf("signals %v, want only SIGSTOP", proc.signals)
+			}
+			if savedRecord(t, s).Paused {
+				t.Error("the record says paused without a confirmed write")
+			}
+		})
 	}
 }
 
@@ -235,12 +276,59 @@ func TestExitStatusOfAnOrdinaryError(t *testing.T) {
 }
 
 func TestGuardsRefuseAPausedInstance(t *testing.T) {
-	err := requireNotPaused(hviRecord(true))
-	if err == nil || err.Error() != "instance is paused: resume it first" {
-		t.Fatalf("paused: %v", err)
+	for name, tc := range map[string]struct {
+		recorded bool
+		proc     fakeVMM
+		refused  bool
+	}{
+		"paused":                {true, fakeVMM{alive: true, isStopped: true}, true},
+		"recorded, continued":   {true, fakeVMM{alive: true}, true},
+		"stopped, not recorded": {false, fakeVMM{alive: true, isStopped: true}, true},
+		"unreadable state":      {false, fakeVMM{alive: true, readErr: errors.New("ps failed")}, true},
+		"running":               {false, fakeVMM{alive: true}, false},
+		"not our pid":           {false, fakeVMM{alive: true, stranger: true, isStopped: true}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := requireNotPaused(&tc.proc, hviRecord(tc.recorded))
+			if tc.refused && (err == nil || err.Error() != "instance is paused: resume it first") {
+				t.Errorf("error %v, want a refusal", err)
+			}
+			if !tc.refused && err != nil {
+				t.Errorf("refused: %v", err)
+			}
+			if len(tc.proc.signals) != 0 {
+				t.Errorf("signals %v", tc.proc.signals)
+			}
+		})
 	}
-	if err := requireNotPaused(hviRecord(false)); err != nil {
-		t.Fatalf("running: %v", err)
+}
+
+// stop takes the graceful path only for a VMM that reads as running.
+func TestStopGoesByTheProcessState(t *testing.T) {
+	for name, tc := range map[string]struct {
+		recorded bool
+		proc     fakeVMM
+		kill     bool
+	}{
+		"stopped, not recorded": {false, fakeVMM{alive: true, isStopped: true}, true},
+		"unreadable, recorded":  {true, fakeVMM{alive: true, readErr: errors.New("ps failed")}, true},
+		"unreadable":            {false, fakeVMM{alive: true, readErr: errors.New("ps failed")}, true},
+		"recorded, continued":   {true, fakeVMM{alive: true}, false},
+		"running":               {false, fakeVMM{alive: true}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			killed, err := killIfPaused(&tc.proc, hviRecord(tc.recorded))
+			if err != nil || killed != tc.kill {
+				t.Fatalf("killed %v, error %v, want killed %v", killed, err, tc.kill)
+			}
+			var want []syscall.Signal
+			if tc.kill {
+				want = []syscall.Signal{syscall.SIGKILL}
+			}
+			if !slices.Equal(tc.proc.signals, want) {
+				t.Errorf("signals %v, want %v", tc.proc.signals, want)
+			}
+		})
 	}
 }
 
@@ -271,18 +359,20 @@ func TestEndingAPausedVMMNeverContinuesIt(t *testing.T) {
 func TestPsAndPause(t *testing.T) {
 	for name, tc := range map[string]struct {
 		proc         fakeVMM
+		recorded     bool
 		status       string // the ps column
 		recordStatus string
 		recordPaused bool
 		readsPaused  bool
 	}{
-		"paused":            {fakeVMM{alive: true, isStopped: true}, "paused", "running", true, true},
-		"continued":         {fakeVMM{alive: true}, "running", "running", true, false},
-		"unreadable state":  {fakeVMM{alive: true, readErr: errors.New("ps failed")}, "running", "running", true, false},
-		"dead while paused": {fakeVMM{}, "stopped", "stopped", false, false},
+		"paused":                {fakeVMM{alive: true, isStopped: true}, true, "paused", "running", true, true},
+		"stopped, not recorded": {fakeVMM{alive: true, isStopped: true}, false, "paused", "running", false, true},
+		"continued":             {fakeVMM{alive: true}, true, "running", "running", true, false},
+		"unreadable state":      {fakeVMM{alive: true, readErr: errors.New("ps failed")}, false, "paused", "running", false, true},
+		"dead while paused":     {fakeVMM{}, true, "stopped", "stopped", false, false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			s := pauseStore(t, hviRecord(true))
+			s := pauseStore(t, hviRecord(tc.recorded))
 			instances, err := s.ListInstances()
 			if err != nil {
 				t.Fatal(err)

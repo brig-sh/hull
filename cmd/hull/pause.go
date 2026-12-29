@@ -26,10 +26,6 @@ import (
 	"github.com/brig-sh/hull/pkg/store"
 )
 
-// pauseConfirmTimeout is how long pause and resume wait for the VMM process
-// to read back in the state the signal asked for.
-const pauseConfirmTimeout = 2 * time.Second
-
 // exitUnsupported is the exit status of a command that this platform or
 // backend cannot carry out.
 const exitUnsupported = 7
@@ -51,20 +47,21 @@ func exitStatus(err error) (int, string) {
 
 var errPaused = errors.New("instance is paused: resume it first")
 
-// requireNotPaused refuses what needs the guest to run. It goes by the record
-// alone, so it also refuses a VMM that something else has continued, until
-// hull resume corrects the record. It never resumes.
-func requireNotPaused(state *store.InstanceState) error {
-	if state.Paused {
+// requireNotPaused refuses what needs the guest to run, when the record says
+// paused or the VMM reads as paused. So it also refuses a VMM that something
+// else has continued, until hull resume corrects the record. It never resumes.
+func requireNotPaused(proc vmmProcess, state *store.InstanceState) error {
+	if state.Paused || readsPaused(proc, state) {
 		return errPaused
 	}
 	return nil
 }
 
-// killIfPaused ends the VMM of a paused instance for stop, and reports
-// whether the instance was paused. The caller has checked the pid's identity.
+// killIfPaused ends the VMM for stop unless its process positively reads as
+// running, whatever the record says, and reports whether it took that path.
+// The caller has checked the pid's identity.
 func killIfPaused(proc vmmProcess, state *store.InstanceState) (bool, error) {
-	if !state.Paused {
+	if stopped, err := proc.stopped(state.PID); err == nil && !stopped {
 		return false, nil
 	}
 	return true, killVMM(proc, state.ID, state.PID)
@@ -138,10 +135,12 @@ func setPaused(s *store.Store, proc vmmProcess, instanceID string, pause bool, t
 		return fmt.Errorf("%s not confirmed: %w", verb, readErr)
 	}
 
+	signalled := false
 	if stopped != pause {
 		if err := proc.signal(pid, sig); err != nil {
 			return fmt.Errorf("failed to %s instance %s (pid %d): %w", verb, instanceID, pid, err)
 		}
+		signalled = true
 		deadline := time.Now().Add(timeout)
 		for {
 			stopped, readErr = proc.stopped(pid)
@@ -152,17 +151,26 @@ func setPaused(s *store.Store, proc vmmProcess, instanceID string, pause bool, t
 		}
 		// Nothing was read, so there is nothing to record.
 		if readErr != nil {
-			return fmt.Errorf("%s not confirmed: %w", verb, readErr)
+			return mayBeStopped(instanceID, fmt.Errorf("%s not confirmed: %w", verb, readErr))
 		}
 	}
 
 	if err := recordPaused(s, instanceID, pid, stopped); err != nil {
+		if signalled || stopped {
+			return mayBeStopped(instanceID, err)
+		}
 		return err
 	}
 	if stopped != pause {
-		return fmt.Errorf("%s not confirmed", verb)
+		return mayBeStopped(instanceID, fmt.Errorf("%s not confirmed", verb))
 	}
 	return nil
+}
+
+// mayBeStopped adds to a failure that can leave the VMM stopped how to
+// continue it. hull does not send SIGCONT on its own to undo such a pause.
+func mayBeStopped(instanceID string, err error) error {
+	return fmt.Errorf("%w; the VMM may be stopped, and \"hull resume %s\" continues it", err, instanceID)
 }
 
 // recordPaused writes Paused on a fresh copy of the record, so that a stop or
@@ -182,14 +190,16 @@ func recordPaused(s *store.Store, instanceID string, pid int, paused bool) error
 	return s.SaveInstance(state)
 }
 
-// readsPaused reports whether an instance is paused as far as ps and inspect
-// say: the record says so and its VMM process is stopped.
+// readsPaused reports whether an instance's VMM process reads as paused, which
+// is what ps and inspect say. The process is the truth and the record only a
+// hint: a stopped VMM is paused even if the record says otherwise. A VMM whose
+// state cannot be read is taken as paused too.
 func readsPaused(proc vmmProcess, state *store.InstanceState) bool {
-	if !state.Paused || state.Status != "running" || state.PID <= 0 || !proc.isVMM(state.PID, state) {
+	if state.Status != "running" || state.PID <= 0 || !proc.isVMM(state.PID, state) {
 		return false
 	}
 	stopped, err := proc.stopped(state.PID)
-	return err == nil && stopped
+	return err != nil || stopped
 }
 
 // killVMM sends SIGKILL, and never SIGCONT first: a paused guest then runs no

@@ -93,10 +93,11 @@ type InstanceState struct {
 	// restart it whatever its policy says: docker's restart manager makes the
 	// same distinction, and without it "stop" is undone within a poll.
 	StoppedByUser bool `json:"stoppedByUser,omitempty"`
-	// Backend is the VMM type (qemu | vz) this instance ran under,
-	// persisted so telemetry can tag the `metrics` and `end` events a
-	// later `exec` attach or `stop` emits. Empty on instances created
-	// before this field existed.
+	// Backend is the VMM type (hvi | qemu | vz) this instance ran under. It
+	// decides whether the instance can be paused (only hvi can), and tags the
+	// telemetry `metrics` and `end` events a later `exec` attach or `stop`
+	// emits. Empty on instances created before this field existed, which
+	// cannot be paused.
 	Backend string `json:"backend,omitempty"`
 	// Network is the network an instance on Linux was run with: none, the
 	// --net mode that attached it, such as shared, or gateway, for one on a

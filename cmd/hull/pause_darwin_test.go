@@ -18,6 +18,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -55,14 +56,14 @@ func TestPauseAndResumeARealProcess(t *testing.T) {
 	}
 }
 
-// useFakeVMM puts a paused, recorded instance behind a fake process.
-func useFakeVMM(t *testing.T) (*store.Store, *fakeVMM) {
+// useFakeVMM puts an instance with a stopped VMM behind a fake process.
+func useFakeVMM(t *testing.T, recorded bool) (*store.Store, *fakeVMM) {
 	t.Helper()
 	proc := &fakeVMM{alive: true, isStopped: true}
 	prev := hostVMM
 	hostVMM = proc
 	t.Cleanup(func() { hostVMM = prev })
-	return pauseStore(t, hviRecord(true)), proc
+	return pauseStore(t, hviRecord(recorded)), proc
 }
 
 func TestStopAndForceRemoveOfAPausedInstanceOnlyKill(t *testing.T) {
@@ -70,23 +71,34 @@ func TestStopAndForceRemoveOfAPausedInstanceOnlyKill(t *testing.T) {
 		"stop":       func(s *store.Store) error { return stopInstanceIn(s, "web", 30) },
 		"rm --force": func(s *store.Store) error { return removeInstanceIn(s, "web", true) },
 	} {
-		t.Run(name, func(t *testing.T) {
-			s, proc := useFakeVMM(t)
-			if err := end(s); err != nil {
-				t.Fatal(err)
-			}
-			if !slices.Equal(proc.signals, []syscall.Signal{syscall.SIGKILL}) {
-				t.Fatalf("signals %v, want only SIGKILL", proc.signals)
-			}
-			if state, err := s.GetInstance("web"); err == nil && (state.Status != "stopped" || state.Paused) {
-				t.Fatalf("record status %q paused %v", state.Status, state.Paused)
-			}
-		})
+		for _, recorded := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s recorded=%v", name, recorded), func(t *testing.T) {
+				s, proc := useFakeVMM(t, recorded)
+				if err := end(s); err != nil {
+					t.Fatal(err)
+				}
+				if !slices.Equal(proc.signals, []syscall.Signal{syscall.SIGKILL}) {
+					t.Fatalf("signals %v, want only SIGKILL", proc.signals)
+				}
+				if state, err := s.GetInstance("web"); err == nil && (state.Status != "stopped" || state.Paused) {
+					t.Fatalf("record status %q paused %v", state.Status, state.Paused)
+				}
+			})
+		}
 	}
 }
 
 func TestExecAndCheckpointRefuseAPausedInstance(t *testing.T) {
-	s, proc := useFakeVMM(t)
+	for _, recorded := range []bool{true, false} {
+		t.Run(fmt.Sprintf("recorded=%v", recorded), func(t *testing.T) {
+			execAndCheckpointRefuse(t, recorded)
+		})
+	}
+}
+
+func execAndCheckpointRefuse(t *testing.T, recorded bool) {
+	t.Helper()
+	s, proc := useFakeVMM(t, recorded)
 	// A store carrying the marker is taken as mounted already, so opening it
 	// creates no disk image.
 	if err := os.WriteFile(filepath.Join(s.RootDir(), storeMarkerName), nil, 0o600); err != nil {
