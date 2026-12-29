@@ -230,6 +230,9 @@ separate question from who may publish a port.
 Forwards can change on a running gateway, and so can the egress policy until a
 deadline (see
 [network-egress.md](network-egress.md#swapping-the-policy-until-a-deadline)).
+The network can also be cut and restored: with `--api`, `PUT /cut` takes it away
+from every guest, `DELETE /cut` gives it back and `GET /cut` asks. `--cut` starts
+the gateway already cut, and without `--api` nothing can restore it.
 The subnet is read once at startup, so changing it means restarting the
 gateway, which drops every member of its network.
 

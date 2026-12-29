@@ -140,11 +140,17 @@ func (e *egressState) inForce() *Policy {
 // either judged by the swap or admitted under the policy it installed. stop
 // closes the flow; release forgets it once it ends on its own.
 func (e *egressState) admit(guest, dst netip.Addr, stop func()) (release func(), ok bool) {
+	return e.admitSince(e.cutTicket(), guest, dst, stop)
+}
+
+// admitSince is admit for a flow whose ticket was taken earlier. It refuses
+// one a cut passed, as hold does, even if the network is restored by now.
+func (e *egressState) admitSince(ticket uint64, guest, dst netip.Addr, stop func()) (release func(), ok bool) {
 	e.inForce()
 	guest, dst = guest.Unmap(), dst.Unmap()
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.cut.Load() || !e.current.Load().AllowsConnection(guest, dst) {
+	if e.cutSince(ticket) || !e.current.Load().AllowsConnection(guest, dst) {
 		return nil, false
 	}
 	f := &flow{guest: guest, dst: dst, close: stop}
