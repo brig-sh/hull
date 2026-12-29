@@ -184,7 +184,11 @@ While an instance is paused:
   paused, even if something else continued the VMM. `compose ps` still shows
   `running`.
 - Compose exec healthchecks are refused too, and retry until their budget ends.
-  TCP probes (`x-healthcheck-tcp`) are not affected by pause.
+  hull does not refuse TCP probes (`x-healthcheck-tcp`), but a paused guest
+  does not answer them, so they time out until their budget ends.
+- On a backend hull cannot pause (`vz`, `qemu`), a VMM that something else
+  stopped is refused the same way, and the message names the `kill -CONT` that
+  continues it, because `hull resume` does not apply there.
 - `stop` and `rm --force` kill the VMM without resuming it, so there is no
   graceful shutdown of the guest. If something else continued the VMM, so that
   it reads as running, `stop` shuts it down gracefully.

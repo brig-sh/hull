@@ -19,6 +19,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"reflect"
 	"runtime"
@@ -272,6 +273,24 @@ func TestExitStatusOfAnOrdinaryError(t *testing.T) {
 	code, line := exitStatus(errors.New("boom"))
 	if code != 1 || line != "error: boom" {
 		t.Fatalf("exit %d %q", code, line)
+	}
+}
+
+// A backend hull cannot resume is still refused when its VMM is stopped, with
+// the command that does continue it and not a pointer at hull resume.
+func TestGuardNamesKillContForABackendHullCannotResume(t *testing.T) {
+	rec := hviRecord(false)
+	rec.Backend = "vz"
+	proc := fakeVMM{alive: true, isStopped: true}
+	err := requireNotPaused(&proc, rec)
+	if err == nil || errors.Is(err, errPaused) {
+		t.Fatalf("error %v, want a refusal that is not the resume hint", err)
+	}
+	if want := fmt.Sprintf("kill -CONT %d", rec.PID); !strings.Contains(err.Error(), want) {
+		t.Errorf("error %q does not name %q", err, want)
+	}
+	if len(proc.signals) != 0 {
+		t.Errorf("signals %v", proc.signals)
 	}
 }
 
