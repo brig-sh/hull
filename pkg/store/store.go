@@ -112,6 +112,10 @@ type InstanceState struct {
 	// TelemetryEndSent guards the telemetry `end` event to exactly once
 	// across the foreground exit path and `stop`.
 	TelemetryEndSent bool `json:"telemetryEndSent,omitempty"`
+	// Paused records that hull pause stopped the VMM and read it back as
+	// stopped. Status stays "running". It is what was last recorded, not
+	// what the process is doing now, so a report has to check both.
+	Paused bool `json:"paused"`
 }
 
 // StatusStarting marks the one moment an instance has no pid to record: the

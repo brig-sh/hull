@@ -20,7 +20,6 @@ import (
 	"context"
 	"io"
 	"os"
-	"time"
 
 	"github.com/urfave/cli/v3"
 
@@ -44,33 +43,5 @@ func renderInstances(s *store.Store, out io.Writer) error {
 		return err
 	}
 
-	for _, state := range instances {
-		// A StatusStarting record is deliberately left alone by the
-		// reconciliation below and shown as it is. There is no pid to probe,
-		// so there is nothing to reconcile against, and guessing "stopped"
-		// from age alone would race a run that is legitimately mid-spawn. It
-		// shows as "starting" with an empty PID until someone stops or removes
-		// it, which is the honest reading: hull knows a VMM was meant to
-		// exist and does not know whether it does.
-		//
-		// Check whether the recorded VMM is still there. Asking `kill(pid, 0)`
-		// alone answers a different question -- "does any process hold this
-		// number" -- and pid numbers are recycled: after a host reboot a dead
-		// sandbox whose pid was handed to some unrelated process reports
-		// `running` forever, is never reaped here, and brig's Running() reads
-		// exactly this table. `stop` already checks the argv before it acts on
-		// a pid; the same check belongs on the read path.
-		if state.PID > 0 && state.Status == "running" && !processIsAVMM(state.PID, state) {
-			// Update state in store. The exit status stays nil: the VM
-			// ending on its own carries no observable code.
-			state.Status = "stopped"
-			state.PID = 0
-			if state.ExitedAt.IsZero() {
-				state.ExitedAt = time.Now()
-			}
-			_ = s.SaveInstance(state)
-		}
-	}
-
-	return writeInstanceTable(out, instances)
+	return writeInstanceTable(out, reconcileInstances(s, hostVMM, instances))
 }

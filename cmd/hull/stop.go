@@ -62,6 +62,7 @@ func clearIntent(s *store.Store, instanceID string) {
 
 func markStopped(s *store.Store, state *store.InstanceState, clearPID bool) {
 	state.Status = "stopped"
+	state.Paused = false
 	state.ExitedAt = time.Now()
 	state.StoppedByUser = true
 	if clearPID {
@@ -171,10 +172,22 @@ func stopInstanceIn(s *store.Store, instanceID string, timeoutSecs int) error {
 
 	// Verify the recorded pid still belongs to our VMM before signaling —
 	// a crashed VMM plus pid reuse would otherwise TERM an innocent process.
-	if !processIsAVMM(state.PID, state) {
+	if !hostVMM.isVMM(state.PID, state) {
 		markStopped(s, state, true)
 		stopped = true
 		fmt.Printf("Instance %s stopped (process already gone)\n", instanceID)
+		return nil
+	}
+
+	// A paused guest cannot answer a graceful shutdown, and must not be
+	// continued to hear one.
+	if paused, err := killIfPaused(hostVMM, state); paused {
+		if err != nil {
+			return err
+		}
+		markStopped(s, state, true)
+		stopped = true
+		fmt.Printf("Instance %s stopped\n", instanceID)
 		return nil
 	}
 

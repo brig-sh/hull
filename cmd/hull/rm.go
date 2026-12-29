@@ -21,7 +21,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"syscall"
 	"time"
 
 	"github.com/urfave/cli/v3"
@@ -64,7 +63,7 @@ func removeInstanceIn(s *store.Store, instanceID string, force bool) error {
 		if !force {
 			return fmt.Errorf("instance is running, use --force to stop it first")
 		}
-		if err := forceKillVMM(instanceID, state.PID); err != nil {
+		if err := forceKillVMM(hostVMM, instanceID, state.PID); err != nil {
 			return err
 		}
 	} else if state.Status == store.StatusStarting {
@@ -96,36 +95,6 @@ func removeInstanceIn(s *store.Store, instanceID string, force bool) error {
 	}
 
 	fmt.Printf("Instance %s removed\n", instanceID)
-	return nil
-}
-
-// forceKillVMM ends the VMM recorded for an instance, but only once it has
-// confirmed that the recorded pid is still that VMM.
-//
-// The pid in state.json is evidence of nothing on its own: the kernel recycles
-// pid numbers, so after a host reboot or a crashed VMM that number names some
-// unrelated process belonging to the same user -- an editor, a browser, the
-// shell running hull. Signalling it unconditionally is what `rm --force` used
-// to do, which made it a way to SIGKILL an arbitrary host process. `stop` and
-// `checkpoint` both check the identity before signalling; this path simply
-// never did.
-func forceKillVMM(instanceID string, pid int) error {
-	if !vmmProcessMatches(pid) {
-		// Nothing of ours is there any more, so there is nothing to kill and
-		// the record is stale: removing it is exactly what was asked for.
-		log.Debugf("instance %s: pid %d is not one of our VMMs, not signalling it", instanceID, pid)
-		return nil
-	}
-
-	log.Debugf("Force stopping instance %s (pid %d)", instanceID, pid)
-	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
-		return fmt.Errorf("failed to kill VMM for %s (pid %d): %w", instanceID, pid, err)
-	}
-	if !waitForExit(pid, forceKillGrace) {
-		return fmt.Errorf("VMM for %s (pid %d) is still alive after SIGKILL; "+
-			"refusing to delete its directory while it may still be writing to it",
-			instanceID, pid)
-	}
 	return nil
 }
 

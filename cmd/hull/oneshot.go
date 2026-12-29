@@ -68,6 +68,9 @@ func agentExecCapture(s *store.Store, instanceID string, argv, env []string, tim
 	if state.Status != "running" {
 		return 0, "", fmt.Errorf("instance %s is not running (status: %s)", instanceID, state.Status)
 	}
+	if err := requireNotPaused(state); err != nil {
+		return 0, "", err
+	}
 	sockPath := s.InstanceAgentSocket(instanceID)
 	conn, err := net.Dial("unix", sockPath)
 	if err != nil {

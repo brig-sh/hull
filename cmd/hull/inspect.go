@@ -52,6 +52,9 @@ func inspectInstance(ctx context.Context, cmd *cli.Command) error {
 		return instanceReadError(instanceID, err)
 	}
 
+	// The record can say paused about a VMM something else has continued.
+	state.Paused = readsPaused(hostVMM, state)
+
 	// An instance name can carry a C1 control; printJSON keeps it off the
 	// terminal.
 	return printJSON(os.Stdout, state)
