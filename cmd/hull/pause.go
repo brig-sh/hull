@@ -51,10 +51,14 @@ var errPaused = errors.New("instance is paused: resume it first")
 // paused or the VMM reads as paused. So it also refuses a VMM that something
 // else has continued, until hull resume corrects the record. It never resumes.
 func requireNotPaused(proc vmmProcess, state *store.InstanceState) error {
-	if state.Paused || readsPaused(proc, state) {
-		return errPaused
+	if !state.Paused && !readsPaused(proc, state) {
+		return nil
 	}
-	return nil
+	if !pauseBackend(state.Backend) {
+		// hull resume refuses this backend, so do not point at it.
+		return fmt.Errorf("instance's VMM process %d is stopped, and hull cannot resume this backend: continue it with kill -CONT %d", state.PID, state.PID)
+	}
+	return errPaused
 }
 
 // killIfPaused ends the VMM for stop unless its process positively reads as
