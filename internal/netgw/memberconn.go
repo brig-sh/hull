@@ -67,18 +67,21 @@ type memberConn struct {
 	net.Conn
 	queue     chan []byte
 	maxFrame  int
+	cut       *atomic.Bool // nil is never cut.
 	done      chan struct{}
 	closeOnce sync.Once
 	dropped   atomic.Uint64
 }
 
 // newMemberConn wraps conn for the switch. A write longer than maxFrame bytes
-// is dropped; a maxFrame of 0 drops none.
-func newMemberConn(conn net.Conn, maxFrame int) *memberConn {
+// is dropped; a maxFrame of 0 drops none. Every frame is dropped while cut is
+// set.
+func newMemberConn(conn net.Conn, maxFrame int, cut *atomic.Bool) *memberConn {
 	c := &memberConn{
 		Conn:     conn,
 		queue:    make(chan []byte, memberQueueFrames),
 		maxFrame: maxFrame,
+		cut:      cut,
 		done:     make(chan struct{}),
 	}
 	go c.writeQueue()
@@ -97,6 +100,10 @@ func (c *memberConn) Write(b []byte) (int, error) {
 		return len(b), nil
 	default:
 	}
+	if c.isCut() {
+		c.dropped.Add(1)
+		return len(b), nil
+	}
 	if c.maxFrame > 0 && len(b) > c.maxFrame {
 		c.dropped.Add(1)
 		return len(b), nil
@@ -109,6 +116,8 @@ func (c *memberConn) Write(b []byte) (int, error) {
 	}
 	return len(b), nil
 }
+
+func (c *memberConn) isCut() bool { return c.cut != nil && c.cut.Load() }
 
 // Close stops the writer and closes the connection. A write blocked on a
 // member that stopped reading returns with it.
@@ -126,13 +135,21 @@ func (c *memberConn) Close() error {
 // written again: a write can take part of a frame before it fails, and
 // writing those bytes twice repeats a stream protocol's length prefix and
 // breaks its framing. Any other error means the connection is gone.
+//
+// A frame queued before a cut is dropped here, unless part of it is written
+// already: the rest follows, to keep the framing.
 func (c *memberConn) writeQueue() {
 	for {
 		select {
 		case <-c.done:
 			return
 		case frame := <-c.queue:
+			whole := len(frame)
 			for {
+				if len(frame) == whole && c.isCut() {
+					c.dropped.Add(1)
+					break
+				}
 				n, err := c.Conn.Write(frame)
 				if n > 0 && n <= len(frame) {
 					frame = frame[n:]

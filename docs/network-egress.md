@@ -206,6 +206,52 @@ the future or is more than 24 hours ahead. A `DELETE` to a gateway started
 without `--egress-default` answers 200, as there is nothing to go back from. A
 gateway without this answers 404.
 
+## Cutting the network
+
+A cut takes the network away from every guest on a gateway, and a restore
+gives it back. It is not a policy swap: it has no deadline, it needs no
+`--egress-default`, and it stays until it is removed. Start the gateway with
+`--api`:
+
+```bash
+curl --unix-socket /tmp/gw.api -X PUT http://gw/cut
+curl --unix-socket /tmp/gw.api http://gw/cut
+curl --unix-socket /tmp/gw.api -X DELETE http://gw/cut
+```
+
+| Method | What it does |
+|---|---|
+| `GET /cut` | answers whether the network is cut |
+| `PUT /cut` | cuts it |
+| `DELETE /cut` | restores it |
+
+Each answers `{"cut":true}` or `{"cut":false}`, the state after the request. A
+second cut, and a restore when not cut, succeed and change nothing. If a
+connection cannot be closed, `PUT` answers 500 with the reason, and the
+network stays cut.
+
+While cut:
+
+- no frame passes to or from a guest: TCP, UDP, DNS, DHCP, ICMP, ARP,
+  published ports and traffic between guests;
+- the open connections out of the virtual network are closed, diverted ones
+  among them, and no new one is opened;
+- an egress swap is still accepted, but neither it, its revert nor its
+  deadline lifts the cut.
+
+A restore removes only the cut. The policy and pins in force are those that
+would be in force had there been no cut, so a swap whose deadline passed
+during it stays expired.
+
+`--cut` starts the gateway already cut, so the first frame a guest sends is
+dropped. The gateway writes no record of a cut: whoever cuts it keeps that,
+and passes `--cut` when starting a gateway again.
+
+One limit: a published port keeps its host listener, and bytes the gateway had
+already read from the guest may still reach the host side of that connection.
+The connections of a published port are not closed. They pass no frames while
+cut, and one that has not timed out can continue after a restore.
+
 ## What this does not cover
 
 **Guest to guest.** Guests behind one gateway share a switch, and traffic

@@ -113,7 +113,17 @@ DELETE goes back now. Diverts stay as the gateway started with them. At each
 change every open connection is judged again under the policy now in force
 and closed if it does not allow it. A gateway started without
 --egress-default refuses PUT /egress with 409. Everything else about a
-running gateway is read once at startup.
+running gateway is read once at startup, but for the cut.
+
+With --api the gateway also serves /cut, which takes the network away from
+every guest and gives it back. PUT cuts, DELETE restores and GET asks; each
+answers {"cut": true|false}. While cut no frame passes to or from a guest,
+and the open connections out of the virtual network, diverted ones among them,
+are closed. It works with no egress policy, and no egress swap, revert or
+deadline lifts it. A restore removes only the cut. --cut starts the gateway
+already cut. The gateway keeps no record of a cut across a restart. A
+published port keeps its host listener, and bytes the gateway had already read
+from a guest may still reach the host side of that connection.
 
 IPv6 is dropped outright. The netstack does not forward IPv6 yet, so no
 guest reaches the outside world over it, with or without a policy.
@@ -134,7 +144,7 @@ the ports a --divert names are served, and every other connection to it is
 reset (TCP) or dropped (UDP).`),
 		Flags: []cli.Flag{
 			&cli.StringFlag{Name: "socket", Required: true, Usage: "control socket path (required)"},
-			&cli.StringFlag{Name: "api", Usage: "HTTP API socket path (probe, leases, /forwards, /diverts, /members and /egress)"},
+			&cli.StringFlag{Name: "api", Usage: "HTTP API socket path (probe, leases, /forwards, /diverts, /members, /egress and /cut)"},
 			&cli.StringFlag{Name: "qemu-socket", Usage: "unix socket for the QEMU stream netdev, used by both the QEMU and HVI backends (default: --socket plus .qemu)"},
 			&cli.StringFlag{Name: "subnet", Value: "10.87.0.0/24", Usage: "virtual subnet CIDR"},
 			&cli.StringFlag{Name: "gateway-ip", Value: "10.87.0.1", Usage: "gateway IP on the subnet"},
@@ -145,6 +155,7 @@ reset (TCP) or dropped (UDP).`),
 			&cli.StringSliceFlag{Name: "egress-deny", Usage: "egress deny rule, host=<glob> or cidr=<cidr> (repeatable)"},
 			&cli.DurationFlag{Name: "egress-refresh", Value: egressRefreshDefault, Usage: "how often to re-resolve the named hosts in the egress rules, so a name whose addresses rotate keeps working; 0 disables"},
 			&cli.StringSliceFlag{Name: "divert", Usage: "hand guest TCP connections to host:port to a unix socket instead of dialing them, host:port=/abs/socket (repeatable)"},
+			&cli.BoolFlag{Name: "cut", Usage: "start with the network cut, before any guest joins; DELETE /cut on --api restores it"},
 			&cli.StringFlag{Name: "project", Usage: "compose project to supervise (enables restart policies)"},
 			&cli.DurationFlag{Name: "supervise-interval", Value: supervisorPollInterval, Usage: "liveness poll interval of the supervision loop"},
 		},
@@ -189,7 +200,7 @@ reset (TCP) or dropped (UDP).`),
 			if qemuSock == "" {
 				qemuSock = qemuGatewaySock(cmd.String("socket"))
 			}
-			return runGateway(ctx, cmd.String("socket"), cmd.String("api"), qemuSock, cmd.String("subnet"), cmd.String("gateway-ip"), forwards, cmd.StringSlice("host"), policy, cmd.Duration("egress-refresh"), diverts, sup)
+			return runGateway(ctx, cmd.String("socket"), cmd.String("api"), qemuSock, cmd.String("subnet"), cmd.String("gateway-ip"), forwards, cmd.StringSlice("host"), policy, cmd.Duration("egress-refresh"), diverts, cmd.Bool("cut"), sup)
 		},
 	}
 }
@@ -223,6 +234,8 @@ type gatewayCapabilities struct {
 	// forwarder's ordering is not asked; it changed in the same commit as
 	// the parser and has its own test in internal/netgw.
 	DivertLinkLocal bool `json:"divertLinkLocal"`
+	// Cut is --cut and the /cut route.
+	Cut bool `json:"cut"`
 }
 
 // linkLocalDivert is the --divert the report asks the gateway's own parser
@@ -245,6 +258,7 @@ func gatewayCapabilitiesOf(gw *cli.Command) gatewayCapabilities {
 		API:           has("api"),
 		EgressDefault: has("egress-default"),
 		Divert:        has("divert"),
+		Cut:           has("cut"),
 	}
 	if c.Divert {
 		_, err := netgw.ParseDiverts([]string{linkLocalDivert})
@@ -265,7 +279,7 @@ const gatewayShutdownGrace = 20 * time.Second
 // handful of rules is not a source of DNS traffic worth noticing.
 const egressRefreshDefault = 30 * time.Second
 
-func runGateway(ctx context.Context, sockPath, apiPath, qemuSockPath, subnet, gatewayIP string, forwards []netgw.Forward, hosts []string, policy *netgw.Policy, egressRefresh time.Duration, diverts []netgw.Divert, sup *supervisor) error {
+func runGateway(ctx context.Context, sockPath, apiPath, qemuSockPath, subnet, gatewayIP string, forwards []netgw.Forward, hosts []string, policy *netgw.Policy, egressRefresh time.Duration, diverts []netgw.Divert, cut bool, sup *supervisor) error {
 	// Serve service names from the gateway's DNS in addition to the
 	// /etc/hosts injection, so images that bypass /etc/hosts keep working.
 	// Non-matching queries fall through to the host resolver.
@@ -303,6 +317,7 @@ func runGateway(ctx context.Context, sockPath, apiPath, qemuSockPath, subnet, ga
 		Egress:            policy,
 		EgressRefresh:     egressRefresh,
 		Diverts:           diverts,
+		Cut:               cut,
 	})
 	if err != nil {
 		return fmt.Errorf("failed to create virtual network: %w", err)
@@ -361,6 +376,7 @@ func runGateway(ctx context.Context, sockPath, apiPath, qemuSockPath, subnet, ga
 		})
 		mux.Handle("GET /members", membersHandler(vn))
 		mux.Handle("/egress", egressHandler(vn))
+		mux.Handle("/cut", cutHandler(vn))
 		srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 		go func() { _ = srv.Serve(apiL) }()
 	}
@@ -1141,4 +1157,47 @@ func egressStatus(err error) int {
 	default:
 		return http.StatusInternalServerError
 	}
+}
+
+// cutter is what the /cut endpoint needs of a gateway's network. An interface
+// for the reason forwarder is one.
+type cutter interface {
+	Cut() error
+	Restore()
+	IsCut() bool
+}
+
+// cutStatus is the body every /cut answer carries.
+type cutStatus struct {
+	Cut bool `json:"cut"`
+}
+
+// cutHandler serves the gateway's network cut.
+//
+//	GET    /cut  whether the network is cut
+//	PUT    /cut  cut it
+//	DELETE /cut  restore it
+//
+// PUT and DELETE answer with the state after the change. PUT reads no body:
+// there is nothing to say about a cut, and refusing one over its body would
+// leave the network open. An error from a cut is a 500, with the network cut.
+func cutHandler(vn cutter) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+		case http.MethodPut:
+			if err := vn.Cut(); err != nil {
+				http.Error(w, "the network is cut, but not every connection closed: "+
+					strings.ReplaceAll(err.Error(), "\n", "; "), http.StatusInternalServerError)
+				return
+			}
+		case http.MethodDelete:
+			vn.Restore()
+		default:
+			http.Error(w, "use GET, PUT or DELETE", http.StatusMethodNotAllowed)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(cutStatus{Cut: vn.IsCut()})
+	})
 }

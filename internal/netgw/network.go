@@ -82,6 +82,8 @@ type Config struct {
 	// Diverts are the destinations whose guest connections go to a Unix
 	// socket instead of being dialed. See divert.go.
 	Diverts []Divert
+	// Cut starts the network cut, as Network.Cut leaves it.
+	Cut bool
 
 	// dial opens the host-side connection. Tests replace it; nil means
 	// net.Dial.
@@ -131,14 +133,15 @@ func New(cfg Config) (*Network, error) {
 	}
 	networkSwitch := tap.NewSwitch(cfg.Debug)
 	endpoint.Connect(networkSwitch)
-	networkSwitch.Connect(endpoint)
+	egress := newEgressState(cfg.Egress, cfg.clock, upstreamResolver(cfg), cfg.EgressRefresh)
+	egress.cut.Store(cfg.Cut)
+	networkSwitch.Connect(cutDevice{VirtualDevice: endpoint, cut: &egress.cut})
 
 	s, err := createStack(cfg, endpoint)
 	if err != nil {
 		return nil, fmt.Errorf("cannot create network stack: %w", err)
 	}
 	divs := newDiverts(cfg.Diverts)
-	egress := newEgressState(cfg.Egress, cfg.clock, upstreamResolver(cfg), cfg.EgressRefresh)
 	closed := new(atomic.Bool)
 	fwd, err := addServices(cfg, s, ipPool, divs, egress, closed)
 	if err != nil {
@@ -243,7 +246,7 @@ func (n *Network) accept(ctx context.Context, conn net.Conn, protocol gvntypes.P
 	id := n.members.add(string(protocol))
 	defer n.members.remove(id)
 	// See memberConn for why the switch never writes to the member itself.
-	return n.networkSwitch.Accept(ctx, newMemberConn(conn, n.maxMemberFrame), protocol)
+	return n.networkSwitch.Accept(ctx, newMemberConn(conn, n.maxMemberFrame, &n.egress.cut), protocol)
 }
 
 // maxMemberFrame is the longest write a member takes on a network of the
