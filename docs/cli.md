@@ -161,11 +161,17 @@ running one do nothing and exit 0. A stopped or unknown instance is an error.
 
 Each reads the process state back. If it does not show the wanted state within
 2 seconds, the command fails with `pause not confirmed` or `resume not
-confirmed`.
+confirmed`. When a failure can leave the VMM stopped, including a record that
+cannot be saved, the error says so and that `hull resume <id>` continues it.
+hull does not resume it on its own.
 
 Only the `hvi` backend on macOS can pause. Elsewhere the commands change
 nothing, exit 7 and print `unsupported: backend_no_pause` (`vz` and `qemu`) or
 `unsupported: shim_no_pause` (Linux).
+
+hull goes by the state of the VMM process, with the record as a hint. A VMM
+that something else stopped counts as paused, and so does one whose state
+cannot be read.
 
 While an instance is paused:
 
@@ -174,9 +180,14 @@ While an instance is paused:
   and `inspect` has `"paused": false`; the next `pause` or `resume` corrects the
   record.
 - `exec` and `checkpoint` fail with `instance is paused: resume it first`. So
-  do `compose exec` and `compose` hooks. `compose ps` still shows `running`.
+  do `compose exec` and `compose` hooks. They also fail while the record says
+  paused, even if something else continued the VMM. `compose ps` still shows
+  `running`.
+- Compose exec healthchecks are refused too, and retry until their budget ends.
+  TCP probes (`x-healthcheck-tcp`) are not affected by pause.
 - `stop` and `rm --force` kill the VMM without resuming it, so there is no
-  graceful shutdown of the guest.
+  graceful shutdown of the guest. If something else continued the VMM, so that
+  it reads as running, `stop` shuts it down gracefully.
 
 **Pause does not close network connections.** Peers see a guest that does not
 answer, and may time out or drop the connection.

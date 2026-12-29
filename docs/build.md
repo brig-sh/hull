@@ -19,7 +19,8 @@ start a VM.
   `hull exec`, `hull images`, `hull inspect`, `hull logs`,
   `hull network-gateway`, `hull ps`, `hull pull`, `hull rm`, `hull rmi`,
   `hull run`, `hull stop` and `hull version` so far;
-  see
+  `hull pause` and `hull resume` exist there too, but only answer
+  unsupported; see
   [Building on Linux](#building-on-linux).
 - **Go** 1.26.11 or later, the version `go.mod` declares.
 - **Xcode command line tools**, which supply Swift. `vz-runner` declares
@@ -95,7 +96,8 @@ it, read its log and stop it, and little else yet. `make linux`, or plain `make`
 only commands are `hull assets`, `hull exec`, `hull images`,
 `hull inspect`, `hull logs`, `hull network-gateway`, `hull ps`,
 `hull pull`, `hull rm`, `hull rmi`, `hull run`, `hull stop` and
-`hull version`. It builds no runners and signs
+`hull version`. `hull pause` and `hull resume` exist too, but only answer
+`unsupported: shim_no_pause` and exit 7. It builds no runners and signs
 nothing.
 
 ```bash

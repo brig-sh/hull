@@ -78,7 +78,7 @@ func execInstance(_ context.Context, cmd *cli.Command) error {
 	if state.Status != "running" {
 		return fmt.Errorf("instance %s is not running (status: %s)", instanceID, state.Status)
 	}
-	if err := requireNotPaused(state); err != nil {
+	if err := requireNotPaused(hostVMM, state); err != nil {
 		return err
 	}
 

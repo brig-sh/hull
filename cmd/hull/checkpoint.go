@@ -81,7 +81,7 @@ func checkpointInstance(_ context.Context, cmd *cli.Command) error {
 	if state.Status != "running" || state.PID <= 0 {
 		return fmt.Errorf("instance %s is not running", instanceID)
 	}
-	if err := requireNotPaused(state); err != nil {
+	if err := requireNotPaused(hostVMM, state); err != nil {
 		return err
 	}
 	if !processIsAVMM(state.PID, state) {

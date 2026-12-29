@@ -33,6 +33,10 @@ import (
 
 const pausePlatform = true
 
+// pauseConfirmTimeout is how long pause and resume wait for the VMM process
+// to read back in the state the signal asked for.
+const pauseConfirmTimeout = 2 * time.Second
+
 // hostVMM is the process view of this host. Tests replace it.
 var hostVMM vmmProcess = darwinVMM{}
 
