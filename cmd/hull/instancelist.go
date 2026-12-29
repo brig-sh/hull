@@ -20,9 +20,53 @@ import (
 	"io"
 	"strconv"
 	"text/tabwriter"
+	"time"
 
 	"github.com/brig-sh/hull/pkg/store"
 )
+
+// reconcileInstances marks stopped the records whose VMM is gone, and returns
+// the rows to show. It changes instances in place.
+func reconcileInstances(s *store.Store, proc vmmProcess, instances []*store.InstanceState) []*store.InstanceState {
+	for i, state := range instances {
+		// A StatusStarting record is deliberately left alone by the
+		// reconciliation below and shown as it is. There is no pid to probe,
+		// so there is nothing to reconcile against, and guessing "stopped"
+		// from age alone would race a run that is legitimately mid-spawn. It
+		// shows as "starting" with an empty PID until someone stops or removes
+		// it, which is the honest reading: hull knows a VMM was meant to
+		// exist and does not know whether it does.
+		//
+		// Check whether the recorded VMM is still there. Asking `kill(pid, 0)`
+		// alone answers a different question -- "does any process hold this
+		// number" -- and pid numbers are recycled: after a host reboot a dead
+		// sandbox whose pid was handed to some unrelated process reports
+		// `running` forever, is never reaped here, and brig's Running() reads
+		// exactly this table. `stop` already checks the argv before it acts on
+		// a pid; the same check belongs on the read path.
+		if state.PID > 0 && state.Status == "running" && !proc.isVMM(state.PID, state) {
+			// Update state in store. The exit status stays nil: the VM
+			// ending on its own carries no observable code.
+			state.Status = "stopped"
+			state.Paused = false
+			state.PID = 0
+			if state.ExitedAt.IsZero() {
+				state.ExitedAt = time.Now()
+			}
+			_ = s.SaveInstance(state)
+		}
+
+		// "paused" is a word for the table only: the record keeps
+		// "running", and ps does not correct its Paused field.
+		if readsPaused(proc, state) {
+			shown := *state
+			shown.Status = "paused"
+			instances[i] = &shown
+		}
+	}
+
+	return instances
+}
 
 // writeInstanceTable prints one row per instance, as `hull ps` shows them.
 func writeInstanceTable(out io.Writer, instances []*store.InstanceState) error {

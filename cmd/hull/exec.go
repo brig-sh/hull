@@ -78,6 +78,9 @@ func execInstance(_ context.Context, cmd *cli.Command) error {
 	if state.Status != "running" {
 		return fmt.Errorf("instance %s is not running (status: %s)", instanceID, state.Status)
 	}
+	if err := requireNotPaused(state); err != nil {
+		return err
+	}
 
 	sockPath := s.InstanceAgentSocket(instanceID)
 	conn, err := net.Dial("unix", sockPath)

@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/brig-sh/hull/internal/buildinfo"
+	"github.com/brig-sh/hull/internal/hypervisors"
 	"github.com/urfave/cli/v3"
 )
 
@@ -86,6 +87,13 @@ type capabilities struct {
 	Gateway *gatewayCapabilities `json:"gateway,omitempty"`
 	// Run is absent when this binary has no run command.
 	Run *runCapabilities `json:"run,omitempty"`
+	// Pause is absent when this binary has no pause command.
+	Pause *pauseCapabilities `json:"pause,omitempty"`
+}
+
+type pauseCapabilities struct {
+	// HVI is pause and resume of an instance on the hvi backend.
+	HVI bool `json:"hvi"`
 }
 
 // runCapabilities is what this build's run takes, read from the flags the run
@@ -117,6 +125,9 @@ func capabilitiesOf(root *cli.Command) capabilities {
 	}
 	if run := root.Command("run"); run != nil {
 		c.Run = &runCapabilities{Hostname: hasFlag(run, "hostname")}
+	}
+	if root.Command("pause") != nil {
+		c.Pause = &pauseCapabilities{HVI: pausePlatform && pauseBackend(string(hypervisors.HviVmm))}
 	}
 	return c
 }

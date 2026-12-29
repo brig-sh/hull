@@ -2638,6 +2638,8 @@ func launchVMM(ctx context.Context, cmd *cli.Command, s *store.Store, state *sto
 	prevRecord, prevErr := s.GetInstance(state.ID)
 	state.PID = 0
 	state.Status = store.StatusStarting
+	// A restore reuses a record that may have been paused when its VMM died.
+	state.Paused = false
 	state.StartTime = time.Now()
 	state.CmdLine = cmdArgs
 	if err := s.SaveInstance(state); err != nil {

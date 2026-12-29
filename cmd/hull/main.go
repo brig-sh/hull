@@ -102,6 +102,8 @@ func newApp() *cli.Command {
 			execCommand(),
 			psCommand(),
 			stopCommand(),
+			pauseCommand(),
+			resumeCommand(),
 			checkpointCommand(),
 			restoreCommand(),
 			rmCommand(),
@@ -401,7 +403,8 @@ func defaultStoreDir() string {
 }
 
 func fatal(err error) {
-	fmt.Fprintf(os.Stderr, "error: %v\n", err)
+	code, line := exitStatus(err)
+	fmt.Fprintln(os.Stderr, line)
 	sendCommandEvent("error", errorClass(err))
-	os.Exit(1)
+	os.Exit(code)
 }

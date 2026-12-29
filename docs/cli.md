@@ -27,7 +27,7 @@ for the one build that reports `dev`.
 
 ## Commands
 
-There are nineteen top-level commands. On macOS, `network-gateway` is the only
+There are twenty-one top-level commands. On macOS, `network-gateway` is the only
 hidden one: it does not appear in `hull --help`, but it runs and prints its own
 help when named. On Linux, `internal` is hidden in the same way: it holds the
 OCI hook that attaches an instance to its network. No flag anywhere in the tree
@@ -40,6 +40,8 @@ is hidden.
 | `exec <id> <cmd...>` | run a command in a running instance |
 | `ps` | list instances |
 | `stop <id>` | stop a running instance |
+| `pause <id>` | pause a running `hvi` instance. macOS only |
+| `resume <id>` | resume a paused instance. macOS only |
 | `checkpoint <id>` | pause a running `vz` instance, save VM and disk state, resume it |
 | `restore <id>` | restore a stopped `vz` instance from its checkpoint |
 | `rm <id>` | remove a stopped instance |
@@ -144,6 +146,43 @@ as a default that an explicit `--env TERM` beats.
 On Linux it runs the command through containerd and urunc, which changes
 what `--user` takes, which signals reach the command, and how `-t` sizes and
 filters the terminal; see [Building on Linux](build.md#building-on-linux).
+
+## `hull pause` and `hull resume`
+
+```
+hull pause <id>
+hull resume <id>
+```
+
+`pause` stops an instance's VMM process with `SIGSTOP`, so the guest runs no
+instructions, and `resume` continues it with `SIGCONT`. Both take no flags,
+print nothing on success and exit 0. Pausing a paused instance and resuming a
+running one do nothing and exit 0. A stopped or unknown instance is an error.
+
+Each reads the process state back. If it does not show the wanted state within
+2 seconds, the command fails with `pause not confirmed` or `resume not
+confirmed`.
+
+Only the `hvi` backend on macOS can pause. Elsewhere the commands change
+nothing, exit 7 and print `unsupported: backend_no_pause` (`vz` and `qemu`) or
+`unsupported: shim_no_pause` (Linux).
+
+While an instance is paused:
+
+- `ps` shows `paused`. `inspect` keeps `"status": "running"` and has
+  `"paused": true`. If something else continued the VMM, `ps` shows `running`
+  and `inspect` has `"paused": false`; the next `pause` or `resume` corrects the
+  record.
+- `exec` and `checkpoint` fail with `instance is paused: resume it first`. So
+  do `compose exec` and `compose` hooks. `compose ps` still shows `running`.
+- `stop` and `rm --force` kill the VMM without resuming it, so there is no
+  graceful shutdown of the guest.
+
+**Pause does not close network connections.** Peers see a guest that does not
+answer, and may time out or drop the connection.
+
+Pause does not survive a reboot of the host or the death of the VMM: the
+instance then reads as stopped.
 
 ## Other commands
 
@@ -251,6 +290,7 @@ See [networking.md](networking.md) and
 | 1 | any command error, printed as `error: <message>` on stderr. Also an unknown flag |
 | 2 | a panic on the main goroutine, after printing the stack and queueing a crash report |
 | 3 | an unknown command, `No help topic for '<name>'`, from the CLI library |
+| 7 | this platform or backend cannot do what was asked, printed as `unsupported: <reason>` on stderr. Only `pause` and `resume` use it |
 
 `hull --help` and `hull` with no arguments exit 0.
 
@@ -294,6 +334,9 @@ It does not need to parse `--help` or match error text.
     },
     "run": {
       "hostname": true
+    },
+    "pause": {
+      "hvi": true
     }
   }
 }
@@ -307,6 +350,7 @@ It does not need to parse `--help` or match error text.
 | `gateway.divertLinkLocal` | `--divert` takes an address in `169.254.0.0/16` |
 | `gateway.cut` | `hull network-gateway` takes `--cut` and serves `/cut` |
 | `run.hostname` | `hull run` takes `--hostname` |
+| `pause.hvi` | `hull pause` and `hull resume` work on an `hvi` instance: macOS only |
 
 A value says what is built into this binary on this platform. It does not
 say what the host allows at the moment. hull reads each value from the code

@@ -31,7 +31,8 @@ import (
 
 // On Linux, hull is a containerd client: images, containers and tasks live in
 // containerd, in the namespace --namespace names, not in a store directory as
-// on macOS. Only the verbs that work on Linux are registered.
+// on macOS. Only the verbs that work on Linux are registered, and pause and
+// resume, which say that they do not.
 
 var (
 	build = buildinfo.Read()
@@ -97,8 +98,10 @@ func newApp() *cli.Command {
 			logsCommand(),
 			networkGatewayCommand(),
 			psCommand(),
+			pauseCommand(),
 			pullCommand(),
 			rmCommand(),
+			resumeCommand(),
 			rmiCommand(),
 			runCommand(),
 			stopCommand(),
@@ -119,6 +122,7 @@ func connectContainerd(ctx context.Context, cmd *cli.Command) (*client.Client, e
 }
 
 func fatal(err error) {
-	fmt.Fprintf(os.Stderr, "error: %v\n", err)
-	os.Exit(1)
+	code, line := exitStatus(err)
+	fmt.Fprintln(os.Stderr, line)
+	os.Exit(code)
 }

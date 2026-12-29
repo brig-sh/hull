@@ -698,6 +698,7 @@ func (ps *projectSupervisor) clearInstance(instance string) error {
 			}
 		}
 		st.Status = "stopped"
+		st.Paused = false
 		st.PID = 0
 		if st.ExitedAt.IsZero() {
 			st.ExitedAt = time.Now()
