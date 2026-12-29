@@ -335,7 +335,11 @@ func runGateway(ctx context.Context, sockPath, apiPath, qemuSockPath, subnet, ga
 		return err
 	}
 	defer func() { _ = l.Close() }()
-	log.Infof("network-gateway on %s (subnet %s, gw %s, %d forwards, %d diverts, %s)", sockPath, subnet, gatewayIP, len(forwards), len(diverts), policy.Summary())
+	cutState := ""
+	if cut {
+		cutState = ", network cut"
+	}
+	log.Infof("network-gateway on %s (subnet %s, gw %s, %d forwards, %d diverts, %s%s)", sockPath, subnet, gatewayIP, len(forwards), len(diverts), policy.Summary(), cutState)
 
 	// Probe API: the gateway is the only process that can dial into the
 	// virtual network, so TCP healthchecks run here.

@@ -86,6 +86,14 @@ func (l *rejectLog) report(protocol string, guest netip.Addr, dst netip.Addr, po
 	log.Warnf("egress: rejected %s from %s to %s", protocol, guest, net.JoinHostPort(dst.String(), strconv.Itoa(int(port))))
 }
 
+// reportCut is report for a flow a cut refused, not the policy.
+func (l *rejectLog) reportCut(protocol string, guest netip.Addr, dst netip.Addr, port uint16) {
+	if !l.first(fmt.Sprintf("cut|%s|%s|%s|%d", protocol, guest, dst, port), time.Now()) {
+		return
+	}
+	log.Warnf("refused %s from %s to %s: the network is cut, or was while the flow was opening", protocol, guest, net.JoinHostPort(dst.String(), strconv.Itoa(int(port))))
+}
+
 // first reports whether key is due a line at now, and if it is, starts its
 // interval. A nil log holds nothing back, so a DNS handler built without one
 // logs every refusal.
@@ -194,7 +202,11 @@ func tcpForwarder(s *stack.Stack, egress *egressState, divs *diverts, gateway tc
 			_ = outbound.Close()
 		})
 		if !ok {
-			rejects.report("tcp", toNetip(guest), toNetip(dst), port)
+			if egress.cutSince(ticket) {
+				rejects.reportCut("tcp", toNetip(guest), toNetip(dst), port)
+			} else {
+				rejects.report("tcp", toNetip(guest), toNetip(dst), port)
+			}
 			_ = inbound.Close()
 			_ = outbound.Close()
 			return
@@ -258,9 +270,13 @@ func udpForwarder(s *stack.Stack, egress *egressState, divs *diverts, gateway tc
 			}
 			return dial("udp", net.JoinHostPort(dst.String(), strconv.Itoa(int(port))))
 		})
-		release, ok := egress.admit(toNetip(guest), toNetip(dst), func() { _ = p.Close() })
+		release, ok := egress.admitSince(ticket, toNetip(guest), toNetip(dst), func() { _ = p.Close() })
 		if !ok {
-			rejects.report("udp", toNetip(guest), toNetip(dst), port)
+			if egress.cutSince(ticket) {
+				rejects.reportCut("udp", toNetip(guest), toNetip(dst), port)
+			} else {
+				rejects.report("udp", toNetip(guest), toNetip(dst), port)
+			}
 			_ = p.Close()
 			ep.Close()
 			return

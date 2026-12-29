@@ -22,11 +22,13 @@ import (
 	"net/netip"
 	"reflect"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/miekg/dns"
+	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/header"
 )
 
@@ -248,15 +250,34 @@ func TestCutPassesNothingOnAPublishedPort(t *testing.T) {
 	}
 }
 
+// isARP matches an ARP packet of the given operation sent by from.
+func isARP(op header.ARPOp, from tcpip.LinkAddress) func([]byte) bool {
+	return func(frame []byte) bool {
+		eth := header.Ethernet(frame)
+		return eth.Type() == header.ARPProtocolNumber && eth.SourceAddress() == from &&
+			header.ARP(frame[header.EthernetMinimumSize:]).Op() == op
+	}
+}
+
 // Guest to guest frames never reach the stack, and ICMP is answered by it.
 func TestCutPassesNoFrameBetweenGuestsOrToThePing(t *testing.T) {
 	n := cutNetwork(t, Config{})
 	sender := joinAs(t, n, testGuestMA, testGuestIP)
 	peerMAC := "5a:94:ef:e4:0c:ef"
 	peer := joinAs(t, n, peerMAC, "10.87.0.3")
-	peer.send(t, arpRequest(t, peer, net.ParseIP(testGatewayIP)))
-	peer.await(t, "the peer's own ARP reply", func([]byte) bool { return true })
-	sender.await(t, "the peer's broadcast", func([]byte) bool { return true })
+	// The switch attaches a member in the background and sends a broadcast
+	// only to those attached. An answer to a member's own request shows it is
+	// attached, so both are asked for one before a broadcast is expected.
+	ask := func(m *member) {
+		t.Helper()
+		m.send(t, arpRequest(t, m, net.ParseIP(testGatewayIP)))
+		m.await(t, "an ARP reply", isARP(header.ARPReply, mustMAC(t, testGatewayMA)))
+	}
+	ask(peer)
+	ask(sender)
+	peer.await(t, "the sender's broadcast", isARP(header.ARPRequest, sender.mac))
+	ask(peer)
+	sender.await(t, "the peer's broadcast", isARP(header.ARPRequest, peer.mac))
 
 	mustCut(t, n)
 	unicast := tcpSYN4(t, sender, "10.87.0.3", 8080)
@@ -307,6 +328,161 @@ func TestCutRefusesADialThatRacesIt(t *testing.T) {
 	}
 }
 
+// The host side is connected and the guest has not finished its handshake, so
+// no flow is admitted yet.
+func TestCutClosesTheHostSideOfAPendingHandshake(t *testing.T) {
+	far := make(chan net.Conn, 1)
+	n := cutNetwork(t, Config{dial: func(string, string) (net.Conn, error) {
+		near, other := net.Pipe()
+		far <- other
+		return near, nil
+	}})
+	m := join(t, n)
+	client := newTCPClient(m, testDst4, 443, 40203)
+	m.send(t, client.segment(t, header.TCPFlagSyn, nil))
+	// The SYN-ACK is never acknowledged. It is sent once the gateway holds
+	// the host connection.
+	if seg, _ := client.receive(t, "a SYN-ACK"); seg.Flags() != header.TCPFlagSyn|header.TCPFlagAck {
+		t.Fatalf("expected a SYN-ACK, got flags %v", seg.Flags())
+	}
+	conn := <-far
+
+	mustCut(t, n)
+	_ = conn.SetReadDeadline(time.Now().Add(replyWait))
+	if _, err := conn.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		t.Fatalf("the host side read %v, want EOF", err)
+	}
+}
+
+// closeSignal reports when the gateway closes a connection it dialed.
+type closeSignal struct {
+	net.Conn
+	once   sync.Once
+	closed chan struct{}
+}
+
+func (c *closeSignal) Close() error {
+	defer c.once.Do(func() { close(c.closed) })
+	return c.Conn.Close()
+}
+
+// The restore is what shows the flow is gone: while cut, its frames would be
+// dropped even if it were still open.
+func TestCutClosesAnOpenUDPFlow(t *testing.T) {
+	host := hostIPv4(t)
+	server, err := net.ListenPacket("udp", net.JoinHostPort(host, "0"))
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = server.Close() })
+	port := uint16(server.LocalAddr().(*net.UDPAddr).Port)
+	dialed := make(chan *closeSignal, 1)
+	n := cutNetwork(t, Config{dial: func(network, address string) (net.Conn, error) {
+		conn, err := net.Dial(network, address)
+		if err != nil {
+			return nil, err
+		}
+		c := &closeSignal{Conn: conn, closed: make(chan struct{})}
+		dialed <- c
+		return c, nil
+	}})
+	m := join(t, n)
+
+	// The flow carries a datagram each way before the cut.
+	m.send(t, udpDatagram4(t, m, host, port))
+	_ = server.SetReadDeadline(time.Now().Add(replyWait))
+	_, gatewayAddr, err := server.ReadFrom(make([]byte, 64))
+	if err != nil {
+		t.Fatalf("the datagram did not arrive: %v", err)
+	}
+	reply := func() {
+		t.Helper()
+		if _, err := server.WriteTo([]byte("pong"), gatewayAddr); err != nil {
+			t.Fatalf("reply: %v", err)
+		}
+	}
+	reply()
+	m.await(t, "the reply", func(frame []byte) bool {
+		return header.Ethernet(frame).Type() == header.IPv4ProtocolNumber
+	})
+	flow := <-dialed
+
+	mustCut(t, n)
+	select {
+	case <-flow.closed:
+	case <-time.After(replyWait):
+		t.Fatal("the cut left the flow open")
+	}
+	drain(m)
+	m.send(t, udpDatagram4(t, m, host, port))
+	_ = server.SetReadDeadline(time.Now().Add(quiet))
+	if _, _, err := server.ReadFrom(make([]byte, 64)); err == nil {
+		t.Fatal("a datagram arrived while cut")
+	}
+
+	n.Restore()
+	reply()
+	expectNoFrame(t, m)
+}
+
+// hookClock runs hook on the next reading of the time.
+type hookClock struct {
+	clock
+	hook atomic.Pointer[func()]
+}
+
+func (c *hookClock) Now() time.Time {
+	if f := c.hook.Swap(nil); f != nil {
+		(*f)()
+	}
+	return c.clock.Now()
+}
+
+// A cut and restore that pass between a UDP flow's ticket and its admission
+// refuse it, so that the next datagram opens a flow that can dial.
+func TestCutRefusesAUDPFlowItPassedBeforeAdmission(t *testing.T) {
+	host := hostIPv4(t)
+	server, err := net.ListenPacket("udp", net.JoinHostPort(host, "0"))
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = server.Close() })
+	port := uint16(server.LocalAddr().(*net.UDPAddr).Port)
+
+	c := &hookClock{clock: newFakeClock()}
+	n := cutNetwork(t, Config{Egress: mustPolicy(t, "deny", nil, nil), clock: c})
+	t.Cleanup(n.RevertEgress)
+	// The forwarder reads the time to check a swap's deadline, after taking
+	// its ticket and before admitting the flow.
+	if err := n.SwapEgress("allow", nil, nil, c.Now().Add(time.Minute)); err != nil {
+		t.Fatalf("SwapEgress: %v", err)
+	}
+	passed := make(chan error, 1)
+	pass := func() {
+		err := n.Cut()
+		n.Restore()
+		passed <- err
+	}
+	c.hook.Store(&pass)
+
+	m := join(t, n)
+	m.send(t, udpDatagram4(t, m, host, port))
+	select {
+	case err := <-passed:
+		if err != nil {
+			t.Fatalf("Cut: %v", err)
+		}
+	case <-time.After(replyWait):
+		t.Fatal("the forwarder never checked the deadline")
+	}
+	// The same flow again.
+	m.send(t, udpDatagram4(t, m, host, port))
+	_ = server.SetReadDeadline(time.Now().Add(replyWait))
+	if _, _, err := server.ReadFrom(make([]byte, 64)); err != nil {
+		t.Fatalf("the flow was left unable to dial: %v", err)
+	}
+}
+
 func TestCutRefusesAdmission(t *testing.T) {
 	e := newEgressState(nil, newFakeClock(), newFakeResolver(nil), 0)
 	ticket := e.cutTicket()
@@ -322,6 +498,9 @@ func TestCutRefusesAdmission(t *testing.T) {
 	e.restore()
 	if _, ok := e.hold(ticket, func() error { return nil }); ok {
 		t.Fatal("held a dial a cut passed")
+	}
+	if _, ok := e.admitSince(ticket, swapGuest, swapBaseDst, func() {}); ok {
+		t.Fatal("admitted a flow a cut passed")
 	}
 }
 
