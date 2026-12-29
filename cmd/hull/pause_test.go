@@ -279,18 +279,26 @@ func TestExitStatusOfAnOrdinaryError(t *testing.T) {
 // A backend hull cannot resume is still refused when its VMM is stopped, with
 // the command that does continue it and not a pointer at hull resume.
 func TestGuardNamesKillContForABackendHullCannotResume(t *testing.T) {
-	rec := hviRecord(false)
-	rec.Backend = "vz"
-	proc := fakeVMM{alive: true, isStopped: true}
-	err := requireNotPaused(&proc, rec)
-	if err == nil || errors.Is(err, errPaused) {
-		t.Fatalf("error %v, want a refusal that is not the resume hint", err)
-	}
-	if want := fmt.Sprintf("kill -CONT %d", rec.PID); !strings.Contains(err.Error(), want) {
-		t.Errorf("error %q does not name %q", err, want)
-	}
-	if len(proc.signals) != 0 {
-		t.Errorf("signals %v", proc.signals)
+	for name, proc := range map[string]fakeVMM{
+		"stopped":          {alive: true, isStopped: true},
+		"unreadable state": {alive: true, readErr: errors.New("ps failed")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec := hviRecord(false)
+			rec.Backend = "vz"
+			err := requireNotPaused(&proc, rec)
+			if err == nil || errors.Is(err, errPaused) {
+				t.Fatalf("error %v, want a refusal that is not the resume hint", err)
+			}
+			for _, want := range []string{fmt.Sprintf("kill -CONT %d", rec.PID), "or its state cannot be read"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q does not say %q", err, want)
+				}
+			}
+			if len(proc.signals) != 0 {
+				t.Errorf("signals %v", proc.signals)
+			}
+		})
 	}
 }
 
