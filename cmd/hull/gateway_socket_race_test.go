@@ -158,7 +158,7 @@ func TestGatewayTeardownLeavesASuccessorsSocket(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- runGateway(ctx, sock, api, qemu, "10.87.0.0/24", "10.87.0.1", nil, nil, nil, 0, nil, nil)
+		done <- runGateway(ctx, sock, api, qemu, "10.87.0.0/24", "10.87.0.1", nil, nil, nil, 0, nil, false, nil)
 	}()
 	for _, p := range []string{sock, api, qemu} {
 		deadline := time.Now().Add(10 * time.Second)
@@ -363,7 +363,7 @@ func TestGatewayTeardownStopsItsStack(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- runGateway(ctx, sock, "", "", "10.87.0.0/24", "10.87.0.1", nil, nil, nil, 0, nil, nil)
+		done <- runGateway(ctx, sock, "", "", "10.87.0.0/24", "10.87.0.1", nil, nil, nil, 0, nil, false, nil)
 	}()
 	deadline := time.Now().Add(10 * time.Second)
 	for {

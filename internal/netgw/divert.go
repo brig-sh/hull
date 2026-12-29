@@ -324,8 +324,10 @@ func (d *diverts) status() []DivertStatus {
 }
 
 // serve hands the guest connection behind r to the rule's socket. A socket
-// that cannot be connected resets the guest connection.
-func (rule *divertRule) serve(r *tcp.ForwarderRequest) {
+// that cannot be connected resets the guest connection. A cut closes the
+// socket connection, which resets the guest; ticket is the one taken before
+// the dial.
+func (rule *divertRule) serve(r *tcp.ForwarderRequest, egress *egressState, ticket uint64) {
 	id := r.ID()
 	dst, src := toNetip(id.LocalAddress), toNetip(id.RemoteAddress)
 	conn, err := dialDivert(rule.Socket, dst, id.LocalPort, src, id.RemotePort)
@@ -336,6 +338,13 @@ func (rule *divertRule) serve(r *tcp.ForwarderRequest) {
 		r.Complete(true)
 		return
 	}
+	release, ok := egress.hold(ticket, conn.Close)
+	if !ok {
+		_ = conn.Close()
+		r.Complete(true)
+		return
+	}
+	defer release()
 
 	var wq waiter.Queue
 	ep, tcpErr := r.CreateEndpoint(&wq)

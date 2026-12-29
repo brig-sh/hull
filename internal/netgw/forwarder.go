@@ -16,6 +16,7 @@ package netgw
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -44,6 +45,9 @@ import (
 // dialFunc opens the host-side connection. Tests replace it; in the gateway
 // it is net.Dial.
 type dialFunc func(network, address string) (net.Conn, error)
+
+// errCut refuses a dial on a gateway that is cut.
+var errCut = errors.New("the network is cut")
 
 // linkLocalSubnet is the EC2 metadata service. Upstream blocks it because a
 // CoreOS guest dials it on boot and the gateway is not that service.
@@ -118,18 +122,25 @@ func (l *rejectLog) first(key string, now time.Time) bool {
 // nothing else answers on it.
 //
 // An admitted connection is recorded with the egress state, so a swap of the
-// policy closes it if the policy swapped in does not allow it.
+// policy closes it if the policy swapped in does not allow it. A cut closes
+// it too, from the moment it is dialed.
 func tcpForwarder(s *stack.Stack, egress *egressState, divs *diverts, gateway tcpip.Address, dial dialFunc, rejects *rejectLog) *tcp.Forwarder {
 	linkLocal := linkLocal()
 	return tcp.NewForwarder(s, 0, 10, func(r *tcp.ForwarderRequest) {
 		dst, port := r.ID().LocalAddress, r.ID().LocalPort
 		guest := r.ID().RemoteAddress
 
+		ticket := egress.cutTicket()
+		if egress.cutSince(ticket) {
+			r.Complete(true)
+			return
+		}
+
 		// A divert is matched before the link-local reset: it names one
 		// address and port and is never dialed, so it cannot reach the
 		// metadata service the reset keeps the guest from.
 		if rule := divs.match(toNetip(dst), port); rule != nil {
-			rule.serve(r)
+			rule.serve(r, egress, ticket)
 			return
 		}
 		if linkLocal.Contains(dst) {
@@ -152,6 +163,15 @@ func tcpForwarder(s *stack.Stack, egress *egressState, divs *diverts, gateway tc
 			r.Complete(true)
 			return
 		}
+		// Held from here, not from admit: the handshake with the guest
+		// below can wait a long time, and a cut must not wait with it.
+		unhold, ok := egress.hold(ticket, outbound.Close)
+		if !ok {
+			_ = outbound.Close()
+			r.Complete(true)
+			return
+		}
+		defer unhold()
 
 		var wq waiter.Queue
 		ep, tcpErr := r.CreateEndpoint(&wq)
@@ -204,6 +224,10 @@ func udpForwarder(s *stack.Stack, egress *egressState, divs *diverts, gateway tc
 		dst, port := r.ID().LocalAddress, r.ID().LocalPort
 		guest := r.ID().RemoteAddress
 
+		ticket := egress.cutTicket()
+		if egress.cutSince(ticket) {
+			return
+		}
 		if linkLocal.Contains(dst) || dst == header.IPv4Broadcast {
 			return
 		}
@@ -227,6 +251,11 @@ func udpForwarder(s *stack.Stack, egress *egressState, divs *diverts, gateway tc
 		}
 
 		p, _ := forwarder.NewUDPProxy(&autoStoppingListener{underlying: gonet.NewUDPConn(&wq, ep)}, func() (net.Conn, error) {
+			// The proxy dials on its first datagram, which can be after a
+			// cut closed the flow.
+			if egress.cutSince(ticket) {
+				return nil, errCut
+			}
 			return dial("udp", net.JoinHostPort(dst.String(), strconv.Itoa(int(port))))
 		})
 		release, ok := egress.admit(toNetip(guest), toNetip(dst), func() { _ = p.Close() })

@@ -88,9 +88,15 @@ type egressState struct {
 	refresh  time.Duration
 	current  atomic.Pointer[Policy]
 	deadline atomic.Int64 // Unix nanoseconds; 0 while the base is in force.
+	// cut drops every frame and refuses every flow. It is read per frame.
+	// No swap or revert touches it. See cut.go.
+	cut  atomic.Bool
+	cuts atomic.Uint64 // counts cuts, for cutSince.
 
 	mu    sync.Mutex
 	flows map[*flow]struct{}
+	// held is the host-side connections a cut closes and a swap leaves.
+	held map[*held]struct{}
 	// gen counts swaps and reverts, so a timer set for one swap does nothing
 	// once another has replaced it.
 	gen       uint64
@@ -103,7 +109,7 @@ func newEgressState(base *Policy, c clock, res resolver, refresh time.Duration) 
 	if c == nil {
 		c = realClock{}
 	}
-	e := &egressState{base: base, clock: c, res: res, refresh: refresh, flows: map[*flow]struct{}{}}
+	e := &egressState{base: base, clock: c, res: res, refresh: refresh, flows: map[*flow]struct{}{}, held: map[*held]struct{}{}}
 	e.current.Store(base)
 	return e
 }
@@ -128,7 +134,8 @@ func (e *egressState) inForce() *Policy {
 	return e.current.Load()
 }
 
-// admit records a flow from guest to dst if the policy in force allows it.
+// admit records a flow from guest to dst if the gateway is not cut and the
+// policy in force allows it.
 // The check and the record are made under the lock a swap holds, so a flow is
 // either judged by the swap or admitted under the policy it installed. stop
 // closes the flow; release forgets it once it ends on its own.
@@ -137,7 +144,7 @@ func (e *egressState) admit(guest, dst netip.Addr, stop func()) (release func(),
 	guest, dst = guest.Unmap(), dst.Unmap()
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if !e.current.Load().AllowsConnection(guest, dst) {
+	if e.cut.Load() || !e.current.Load().AllowsConnection(guest, dst) {
 		return nil, false
 	}
 	f := &flow{guest: guest, dst: dst, close: stop}

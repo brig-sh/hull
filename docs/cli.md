@@ -220,7 +220,7 @@ only; see [Building on Linux](build.md#building-on-linux).
 | Flag | Default | What it does |
 |---|---|---|
 | `--socket <path>` | required | control socket path |
-| `--api <path>` | | HTTP API socket path: the health probe, and `/forwards`, which publishes and withdraws host ports. Chmodded `0600` |
+| `--api <path>` | | HTTP API socket path: the health probe, `/forwards`, which publishes and withdraws host ports, and [`/cut`](network-egress.md#cutting-the-network). Chmodded `0600` |
 | `--qemu-socket <path>` | derived from `--socket` plus `.qemu` | stream netdev socket. Carries **both QEMU and hvi** members |
 | `--subnet <cidr>` | `10.87.0.0/24` | virtual subnet |
 | `--gateway-ip <ip>` | `10.87.0.1` | gateway address on that subnet |
@@ -230,6 +230,7 @@ only; see [Building on Linux](build.md#building-on-linux).
 | `--egress-allow <rule>` | | `host=<glob>` or `cidr=<cidr>`. Repeatable |
 | `--egress-deny <rule>` | | same forms. Repeatable |
 | `--egress-refresh <dur>` | 30s | how often to re-resolve named hosts in the rules. 0 disables |
+| `--cut` | off | start with the network cut. See [Cutting the network](network-egress.md#cutting-the-network) |
 | `--project <name>` | | compose project to supervise, which enables restart policies |
 | `--supervise-interval <dur>` | | liveness poll interval of the supervision loop |
 
@@ -288,7 +289,8 @@ It does not need to parse `--help` or match error text.
       "api": true,
       "egressDefault": true,
       "divert": true,
-      "divertLinkLocal": true
+      "divertLinkLocal": true,
+      "cut": true
     },
     "run": {
       "hostname": true
@@ -303,6 +305,7 @@ It does not need to parse `--help` or match error text.
 | `gateway.egressDefault` | `hull network-gateway` takes `--egress-default` |
 | `gateway.divert` | `hull network-gateway` takes `--divert` |
 | `gateway.divertLinkLocal` | `--divert` takes an address in `169.254.0.0/16` |
+| `gateway.cut` | `hull network-gateway` takes `--cut` and serves `/cut` |
 | `run.hostname` | `hull run` takes `--hostname` |
 
 A value says what is built into this binary on this platform. It does not

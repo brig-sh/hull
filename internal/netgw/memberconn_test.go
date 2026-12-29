@@ -192,7 +192,7 @@ func TestGatewaySurvivesAFrameToAMemberWhoseWriteFailed(t *testing.T) {
 // frame again and keeps the member.
 func TestMemberConnRetriesAFullSocket(t *testing.T) {
 	inner := &fullConn{full: 3, wrote: make(chan []byte, 1)}
-	c := newMemberConn(inner, 0)
+	c := newMemberConn(inner, 0, nil)
 	defer func() { _ = c.Close() }()
 	if _, err := c.Write([]byte("frame")); err != nil {
 		t.Fatalf("Write: %v", err)
@@ -223,7 +223,7 @@ func TestMemberConnResumesAPartialWrite(t *testing.T) {
 		want = append(want, f...)
 	}
 	inner := &partialConn{partial: 7, got: make(chan []byte, 8)}
-	c := newMemberConn(inner, 0)
+	c := newMemberConn(inner, 0, nil)
 	defer func() { _ = c.Close() }()
 	for _, f := range frames {
 		if _, err := c.Write(f); err != nil {
@@ -279,7 +279,7 @@ func (c *partialConn) Close() error { return nil }
 func TestMemberConnDropsAnOversizeFrame(t *testing.T) {
 	limit := maxMemberFrame(1500)
 	inner := &partialConn{done: true, got: make(chan []byte, 4)}
-	c := newMemberConn(inner, limit)
+	c := newMemberConn(inner, limit, nil)
 	defer func() { _ = c.Close() }()
 	for _, size := range []int{limit, limit + 1, 64} {
 		if _, err := c.Write(make([]byte, size)); err != nil {

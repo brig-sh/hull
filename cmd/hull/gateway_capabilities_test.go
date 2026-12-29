@@ -33,6 +33,7 @@ var gatewayFlagKeys = []struct{ flag, key string }{
 	{"api", "api"},
 	{"egress-default", "egressDefault"},
 	{"divert", "divert"},
+	{"cut", "cut"},
 }
 
 // reportedGateway is capabilities.gateway as a caller decodes it from the
