@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -56,24 +57,60 @@ type linuxVMM struct{}
 // isVMM reports whether pid still runs the monitor the record names. The pid
 // is the one containerd gave for the task a moment ago, so this only has to
 // catch a task that ended, and a pid handed to another program, since then.
-// An updated install leaves the running monitor's file deleted, which the
-// kernel says after the name.
+//
+// Only a process that is gone, or one that runs another program, is not the
+// monitor. A user who may not read another user's exe link reads the program
+// from the first argument instead, which anyone may read. A process whose
+// program cannot be read either way is taken as the monitor: it then counts
+// as paused where its state cannot be read, and a signal such a user sends
+// it is refused by the kernel.
 func (linuxVMM) isVMM(pid int, state *store.InstanceState) bool {
 	if pid <= 0 {
 		return false
 	}
-	exe, err := os.Readlink(filepath.Join(procRoot, strconv.Itoa(pid), "exe"))
-	if err != nil {
+	dir := filepath.Join(procRoot, strconv.Itoa(pid))
+	program, err := os.Readlink(filepath.Join(dir, "exe"))
+	switch {
+	case err == nil:
+		// An updated install leaves the running monitor's file deleted,
+		// which the kernel says after the name.
+		program = strings.TrimSuffix(program, " (deleted)")
+	case errors.Is(err, fs.ErrNotExist), errors.Is(err, syscall.ESRCH):
 		return false
+	default:
+		raw, err := os.ReadFile(filepath.Join(dir, "cmdline"))
+		switch {
+		case errors.Is(err, fs.ErrNotExist), errors.Is(err, syscall.ESRCH):
+			return false
+		case err != nil:
+			return true
+		}
+		program, _, _ = strings.Cut(string(raw), "\x00")
+		// A process with no arguments left is a zombie or a kernel thread.
+		if program == "" {
+			return false
+		}
 	}
-	name := filepath.Base(strings.TrimSuffix(exe, " (deleted)"))
-	if state == nil || state.Backend == "" {
-		return name != "" && name != "."
+	backend := ""
+	if state != nil {
+		backend = state.Backend
 	}
-	if state.Backend == string(hypervisors.QemuVmm) {
-		return strings.HasPrefix(name, "qemu-system-")
+	return runsMonitor(filepath.Base(program), backend)
+}
+
+// runsMonitor reports whether a program's file name is the one urunc execs
+// for backend. A record with no backend, or one hull does not know, matches
+// any program: the container was made by another client, and hull never
+// signals it to pause.
+func runsMonitor(name, backend string) bool {
+	want, known := monitorBinaries[backend]
+	if !known {
+		return true
 	}
-	return name == state.Backend
+	if backend == string(hypervisors.QemuVmm) {
+		return strings.HasPrefix(name, want)
+	}
+	return name == want
 }
 
 func (linuxVMM) signal(pid int, sig syscall.Signal) error { return syscall.Kill(pid, sig) }

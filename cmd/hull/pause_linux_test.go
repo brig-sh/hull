@@ -17,6 +17,8 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -26,6 +28,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/brig-sh/hull/internal/containerd/containerdtest"
 	"github.com/brig-sh/hull/pkg/store"
 )
 
@@ -53,9 +56,12 @@ func TestProcStatState(t *testing.T) {
 	}
 }
 
-// fakeProc writes the two files linuxVMM reads for pid under a process
-// table of its own. An empty exe leaves the link out.
-func fakeProc(t *testing.T, pid int, stat, exe string) {
+// fakeProc writes the files linuxVMM reads for pid under a process table of
+// its own. An empty exe leaves the link out, and exe "unreadable" puts a
+// plain file there, which fails the read the way a link the caller may not
+// read does: with an error that is not "no such file". An empty cmdline
+// leaves that file out.
+func fakeProc(t *testing.T, pid int, stat, exe, cmdline string) {
 	t.Helper()
 	old := procRoot
 	procRoot = t.TempDir()
@@ -64,12 +70,22 @@ func fakeProc(t *testing.T, pid int, stat, exe string) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if stat != "" {
-		if err := os.WriteFile(filepath.Join(dir, "stat"), []byte(stat), 0o644); err != nil {
+	write := func(name, content string) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if exe != "" {
+	if stat != "" {
+		write("stat", stat)
+	}
+	if cmdline != "" {
+		write("cmdline", cmdline)
+	}
+	switch exe {
+	case "":
+	case "unreadable":
+		write("exe", "")
+	default:
 		if err := os.Symlink(exe, filepath.Join(dir, "exe")); err != nil {
 			t.Fatal(err)
 		}
@@ -91,7 +107,7 @@ func TestLinuxVMMStopped(t *testing.T) {
 		{"no process", "", false, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			fakeProc(t, 7, c.stat, "")
+			fakeProc(t, 7, c.stat, "", "")
 			got, err := linuxVMM{}.stopped(7)
 			if (err != nil) != c.bad || got != c.want {
 				t.Fatalf("stopped = %v, %v; want %v, error %v", got, err, c.want, c.bad)
@@ -101,23 +117,36 @@ func TestLinuxVMMStopped(t *testing.T) {
 }
 
 func TestLinuxVMMIsVMM(t *testing.T) {
-	hvi := &store.InstanceState{Backend: "hvi"}
+	of := func(backend string) *store.InstanceState { return &store.InstanceState{Backend: backend} }
+	hvi := of("hvi")
 	for _, c := range []struct {
-		name, exe string
-		state     *store.InstanceState
-		want      bool
+		name, exe, cmdline string
+		state              *store.InstanceState
+		want               bool
 	}{
-		{"the monitor", "/var/lib/brig/data/bin/hvi", hvi, true},
-		{"the monitor of an install that was updated since", "/var/lib/brig/data/bin/hvi (deleted)", hvi, true},
-		{"another program holds the pid", "/usr/bin/tail", hvi, false},
-		{"a name that only contains the monitor's", "/usr/bin/hvi-notes", hvi, false},
-		{"qemu carries its architecture", "/usr/bin/qemu-system-x86_64", &store.InstanceState{Backend: "qemu"}, true},
-		{"qemu record, another program", "/usr/bin/hvi", &store.InstanceState{Backend: "qemu"}, false},
-		{"no backend recorded, a live process", "/usr/bin/anything", &store.InstanceState{}, true},
-		{"no process", "", hvi, false},
+		{"the monitor", "/var/lib/brig/data/bin/hvi", "", hvi, true},
+		{"the monitor of an install that was updated since", "/var/lib/brig/data/bin/hvi (deleted)", "", hvi, true},
+		{"another program holds the pid", "/usr/bin/tail", "", hvi, false},
+		{"a name that only contains the monitor's", "/usr/bin/hvi-notes", "", hvi, false},
+		{"qemu carries its architecture", "/usr/bin/qemu-system-x86_64", "", of("qemu"), true},
+		{"qemu record, another program", "/usr/bin/hvi", "", of("qemu"), false},
+		{"hvt runs solo5-hvt", "/usr/bin/solo5-hvt", "", of("hvt"), true},
+		{"hvt record, a program named like the backend", "/usr/bin/hvt", "", of("hvt"), false},
+		{"spt runs solo5-spt", "/usr/bin/solo5-spt", "", of("spt"), true},
+		{"hyperlight-unikraft runs hluk", "/usr/bin/hluk", "", of("hyperlight-unikraft"), true},
+		{"firecracker", "/usr/bin/firecracker", "", of("firecracker"), true},
+		{"cloud-hypervisor", "/usr/bin/cloud-hypervisor", "", of("cloud-hypervisor"), true},
+		{"no backend recorded, a live process", "/usr/bin/anything", "", of(""), true},
+		{"a backend hull does not know, a live process", "/usr/bin/anything", "", of("other"), true},
+		{"no record, a live process", "/usr/bin/anything", "", nil, true},
+		{"no process", "", "", hvi, false},
+		{"exe unreadable, the first argument is the monitor", "unreadable", "/var/lib/brig/data/bin/hvi\x00boot\x00--cpus\x004\x00", hvi, true},
+		{"exe unreadable, the first argument is another program", "unreadable", "/usr/bin/tail\x00-f\x00hvi\x00", hvi, false},
+		{"exe unreadable, no arguments left", "unreadable", "\x00", hvi, false},
+		{"exe unreadable and the process went before its arguments were read", "unreadable", "", hvi, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			fakeProc(t, 7, "7 (x) S 1", c.exe)
+			fakeProc(t, 7, "7 (x) S 1", c.exe, c.cmdline)
 			if got := (linuxVMM{}).isVMM(7, c.state); got != c.want {
 				t.Fatalf("isVMM = %v, want %v", got, c.want)
 			}
@@ -220,5 +249,56 @@ func TestWithPaused(t *testing.T) {
 	withPaused(&fakeVMM{alive: true, isStopped: true}, stopped)
 	if stopped.Paused {
 		t.Error("an instance that does not run reads as paused")
+	}
+}
+
+// TestPausedInstanceCommandsAgainstDaemon: ps, inspect, exec and stop each
+// read the monitor's state. The task here is not paused: the process view is
+// replaced by one that reads as stopped, so the test needs no signal.
+func TestPausedInstanceCommandsAgainstDaemon(t *testing.T) {
+	f := newInstanceFixture(t)
+	ctx := context.Background()
+	containerdtest.StartTask(ctx, t, f.c, "vm", "sleep", "300")
+
+	old := hostVMM
+	hostVMM = &fakeVMM{alive: true, isStopped: true}
+	t.Cleanup(func() { hostVMM = old })
+
+	table, err := f.run(f.ns, "ps")
+	if err != nil {
+		t.Fatalf("ps: %v", err)
+	}
+	if row := psRow(table, "vm"); len(row) < 2 || row[1] != "paused" {
+		t.Errorf("ps row = %q, want status paused", row)
+	}
+
+	out, err := f.run(f.ns, "inspect", "vm")
+	if err != nil {
+		t.Fatalf("inspect: %v", err)
+	}
+	var state store.InstanceState
+	if err := json.Unmarshal([]byte(out), &state); err != nil {
+		t.Fatalf("inspect printed %q: %v", out, err)
+	}
+	if state.Status != "running" || !state.Paused {
+		t.Errorf("inspect = status %q paused %v, want running and paused", state.Status, state.Paused)
+	}
+
+	// The task has no backend label, so hull cannot resume it and the
+	// refusal names the signal that does.
+	_, err = f.run(f.ns, "exec", "vm", "true")
+	if err == nil || !strings.Contains(err.Error(), "kill -CONT") {
+		t.Errorf("exec: error = %v, want the refusal of a stopped monitor", err)
+	}
+
+	// sleep ignores SIGTERM as the container's first process. A stop that
+	// waited for it would take the whole timeout.
+	start := time.Now()
+	out, err = f.run(f.ns, "stop", "-t", "120", "vm")
+	if err != nil || out != "Instance vm stopped\n" {
+		t.Errorf("stop = %q, %v", out, err)
+	}
+	if took := time.Since(start); took > 60*time.Second {
+		t.Errorf("stop of a paused instance took %s: it waited for a graceful end", took)
 	}
 }

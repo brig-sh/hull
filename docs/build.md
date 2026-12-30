@@ -17,11 +17,9 @@ start a VM.
 
 - An Apple Silicon Mac. On Linux the CLI has only `hull assets`,
   `hull exec`, `hull images`, `hull inspect`, `hull logs`,
-  `hull network-gateway`, `hull ps`, `hull pull`, `hull rm`, `hull rmi`,
-  `hull run`, `hull stop` and `hull version` so far;
-  `hull pause` and `hull resume` exist there too, but only answer
-  unsupported; see
-  [Building on Linux](#building-on-linux).
+  `hull network-gateway`, `hull pause`, `hull ps`, `hull pull`,
+  `hull resume`, `hull rm`, `hull rmi`, `hull run`, `hull stop` and
+  `hull version` so far; see [Building on Linux](#building-on-linux).
 - **Go** 1.26.11 or later, the version `go.mod` declares.
 - **Xcode command line tools**, which supply Swift. `vz-runner` declares
   `swift-tools-version:5.9` and a macOS 14 deployment target.
