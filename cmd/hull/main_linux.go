@@ -31,8 +31,7 @@ import (
 
 // On Linux, hull is a containerd client: images, containers and tasks live in
 // containerd, in the namespace --namespace names, not in a store directory as
-// on macOS. Only the verbs that work on Linux are registered, and pause and
-// resume, which say that they do not.
+// on macOS. Only the verbs that work on Linux are registered.
 
 var (
 	build = buildinfo.Read()

@@ -65,6 +65,17 @@ func execInstance(ctx context.Context, cmd *cli.Command) error {
 	}
 	defer func() { _ = c.Close() }()
 
+	// A paused guest runs nothing, and an exec into it would wait for the
+	// guest's agent until its budget ends. A container that cannot be loaded
+	// is left to ExecInstance below, which words that failure.
+	inst, err := containerd.LoadInstance(ctx, c, instanceID)
+	if err == nil {
+		err = requireNotPaused(hostVMM, instanceRecord(inst))
+		if err != nil {
+			return err
+		}
+	}
+
 	// Guest output reaching a terminal goes through the filter, as on
 	// macOS; see guestTerminalWriter.
 	out, errOut := stdout, stderr

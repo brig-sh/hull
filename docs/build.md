@@ -94,11 +94,9 @@ A Linux port has started. It can start an instance in the background, with
 no network, on a CNI bridge or on a `hull network-gateway`, run commands in
 it, read its log and stop it, and little else yet. `make linux`, or plain `make` on a Linux host, builds a `hull` whose
 only commands are `hull assets`, `hull exec`, `hull images`,
-`hull inspect`, `hull logs`, `hull network-gateway`, `hull ps`,
-`hull pull`, `hull rm`, `hull rmi`, `hull run`, `hull stop` and
-`hull version`. `hull pause` and `hull resume` exist too, but only answer
-`unsupported: shim_no_pause` and exit 7. It builds no runners and signs
-nothing.
+`hull inspect`, `hull logs`, `hull network-gateway`, `hull pause`,
+`hull ps`, `hull pull`, `hull resume`, `hull rm`, `hull rmi`, `hull run`,
+`hull stop` and `hull version`. It builds no runners and signs nothing.
 
 ```bash
 make                        # dist/hull_linux_<host arch>

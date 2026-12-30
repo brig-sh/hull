@@ -40,8 +40,8 @@ is hidden.
 | `exec <id> <cmd...>` | run a command in a running instance |
 | `ps` | list instances |
 | `stop <id>` | stop a running instance |
-| `pause <id>` | pause a running `hvi` instance. macOS only |
-| `resume <id>` | resume a paused instance. macOS only |
+| `pause <id>` | pause a running `hvi` instance |
+| `resume <id>` | resume a paused instance |
 | `checkpoint <id>` | pause a running `vz` instance, save VM and disk state, resume it |
 | `restore <id>` | restore a stopped `vz` instance from its checkpoint |
 | `rm <id>` | remove a stopped instance |
@@ -189,13 +189,15 @@ confirmed`. When a failure can leave the VMM stopped, including a record that
 cannot be saved, the error says so and that `hull resume <id>` continues it.
 hull does not resume it on its own.
 
-Only the `hvi` backend on macOS can pause. Elsewhere the commands change
-nothing, exit 7 and print `unsupported: backend_no_pause` (`vz` and `qemu`) or
-`unsupported: shim_no_pause` (Linux).
+Only the `hvi` backend can pause, on macOS and on Linux. On any other backend
+the commands change nothing, exit 7 and print `unsupported: backend_no_pause`.
 
-hull goes by the state of the VMM process, with the record as a hint. A VMM
-that something else stopped counts as paused, and so does one whose state
-cannot be read.
+hull goes by the state of the VMM process. A VMM that something else stopped
+counts as paused, and so does one whose state cannot be read. On macOS the
+instance record also says paused, as a hint. On Linux there is no such
+record: containerd keeps the task as running, and hull reads the VMM process
+each time. hull signals the VMM itself and does not ask the shim, so a
+container's cgroup is not frozen and its other processes keep running.
 
 While an instance is paused:
 
@@ -204,9 +206,9 @@ While an instance is paused:
   and `inspect` has `"paused": false`; the next `pause` or `resume` corrects the
   record.
 - `exec` and `checkpoint` fail with `instance is paused: resume it first`. So
-  do `compose exec` and `compose` hooks. They also fail while the record says
-  paused, even if something else continued the VMM. `compose ps` still shows
-  `running`.
+  do `compose exec` and `compose` hooks. On macOS they also fail while the
+  record says paused, even if something else continued the VMM. `compose ps`
+  still shows `running`.
 - Compose exec healthchecks are refused too, and retry until their budget ends.
   hull does not refuse TCP probes (`x-healthcheck-tcp`), but a paused guest
   does not answer them, so they time out until their budget ends.
@@ -390,7 +392,7 @@ It does not need to parse `--help` or match error text.
 | `gateway.divertLinkLocal` | `--divert` takes an address in `169.254.0.0/16` |
 | `gateway.cut` | `hull network-gateway` takes `--cut` and serves `/cut` |
 | `run.hostname` | `hull run` takes `--hostname` |
-| `pause.hvi` | `hull pause` and `hull resume` work on an `hvi` instance: macOS only |
+| `pause.hvi` | `hull pause` and `hull resume` work on an `hvi` instance |
 | `exec.ttySignals` | `hull exec -t` on a terminal passes SIGHUP and SIGTERM to the command and exits with its status. On Linux under urunc, either one reaches the command as SIGHUP, with SIGKILL 2 seconds later |
 
 A value says what is built into this binary on this platform. It does not

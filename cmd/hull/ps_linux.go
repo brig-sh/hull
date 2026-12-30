@@ -45,6 +45,11 @@ func listInstances(ctx context.Context, cmd *cli.Command) error {
 	for _, inst := range instances {
 		rec := instanceRecord(inst)
 		withNetworkAddress(rec, namespace)
+		// "paused" is a word for the table only: inspect keeps "running"
+		// and says paused beside it, as on macOS.
+		if readsPaused(hostVMM, rec) {
+			rec.Status = "paused"
+		}
 		records = append(records, rec)
 	}
 	return writeInstanceTable(cmd.Writer, records)
@@ -64,7 +69,9 @@ func listInstances(ctx context.Context, cmd *cli.Command) error {
 // wait for, whether it was never started or its task was deleted. A task
 // that is created but not started reads as starting, the macOS word for an
 // instance whose VMM exists and has not booted yet. Any other status
-// containerd reports, such as paused, is printed under containerd's name.
+// containerd reports is printed under containerd's name. A paused instance
+// is a running task to containerd: hull pause stops the monitor, not the
+// task, and the callers read that from the monitor.
 //
 // A container whose task could not be read reads as unreadable, as a macOS
 // record that does not parse does. It must not read as stopped, since its

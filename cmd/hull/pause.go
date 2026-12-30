@@ -93,7 +93,7 @@ func pauseBackend(backend string) bool {
 func pauseCommand() *cli.Command {
 	return &cli.Command{
 		Name:      "pause",
-		Usage:     "pause a running hvi instance (macOS)",
+		Usage:     "pause a running hvi instance",
 		ArgsUsage: "<id>",
 		Action:    pauseAction(true),
 	}
@@ -102,7 +102,7 @@ func pauseCommand() *cli.Command {
 func resumeCommand() *cli.Command {
 	return &cli.Command{
 		Name:      "resume",
-		Usage:     "resume a paused hvi instance (macOS)",
+		Usage:     "resume a paused hvi instance",
 		ArgsUsage: "<id>",
 		Action:    pauseAction(false),
 	}
@@ -124,40 +124,11 @@ func setPaused(s *store.Store, proc vmmProcess, instanceID string, pause bool, t
 		return unsupportedError("backend_no_pause")
 	}
 
-	verb, sig := "resume", syscall.SIGCONT
-	if pause {
-		verb, sig = "pause", syscall.SIGSTOP
+	stopped, signalled, err := signalPaused(proc, state, pause, timeout)
+	if err != nil {
+		return err
 	}
 	pid := state.PID
-	stopped, readErr := proc.stopped(pid)
-	// Checked after the read and right before the signal, so that a recycled
-	// pid is never signalled. A dead VMM reads as stopped, as ps reports it.
-	if !proc.isVMM(pid, state) {
-		return fmt.Errorf("instance %s is not running (status: stopped)", instanceID)
-	}
-	if readErr != nil {
-		return fmt.Errorf("%s not confirmed: %w", verb, readErr)
-	}
-
-	signalled := false
-	if stopped != pause {
-		if err := proc.signal(pid, sig); err != nil {
-			return fmt.Errorf("failed to %s instance %s (pid %d): %w", verb, instanceID, pid, err)
-		}
-		signalled = true
-		deadline := time.Now().Add(timeout)
-		for {
-			stopped, readErr = proc.stopped(pid)
-			if (readErr == nil && stopped == pause) || !time.Now().Before(deadline) {
-				break
-			}
-			time.Sleep(20 * time.Millisecond)
-		}
-		// Nothing was read, so there is nothing to record.
-		if readErr != nil {
-			return mayBeStopped(instanceID, fmt.Errorf("%s not confirmed: %w", verb, readErr))
-		}
-	}
 
 	if err := recordPaused(s, instanceID, pid, stopped); err != nil {
 		if signalled || stopped {
@@ -166,9 +137,59 @@ func setPaused(s *store.Store, proc vmmProcess, instanceID string, pause bool, t
 		return err
 	}
 	if stopped != pause {
-		return mayBeStopped(instanceID, fmt.Errorf("%s not confirmed", verb))
+		return mayBeStopped(instanceID, fmt.Errorf("%s not confirmed", pauseVerb(pause)))
 	}
 	return nil
+}
+
+// pauseVerb is the word for what setPaused was asked to do.
+func pauseVerb(pause bool) string {
+	if pause {
+		return "pause"
+	}
+	return "resume"
+}
+
+// signalPaused stops the VMM of a running instance when pause is true and
+// continues it otherwise, then reads the process state back until it shows
+// the wanted state or timeout passes. It returns the state last read and
+// whether it sent a signal. When the process is already in the wanted state
+// it signals nothing. A failure after the signal says that the VMM may be
+// stopped.
+func signalPaused(proc vmmProcess, state *store.InstanceState, pause bool, timeout time.Duration) (stopped, signalled bool, err error) {
+	verb, sig := pauseVerb(pause), syscall.SIGCONT
+	if pause {
+		sig = syscall.SIGSTOP
+	}
+	instanceID, pid := state.ID, state.PID
+	stopped, readErr := proc.stopped(pid)
+	// Checked after the read and right before the signal, so that a recycled
+	// pid is never signalled. A dead VMM reads as stopped, as ps reports it.
+	if !proc.isVMM(pid, state) {
+		return false, false, fmt.Errorf("instance %s is not running (status: stopped)", instanceID)
+	}
+	if readErr != nil {
+		return false, false, fmt.Errorf("%s not confirmed: %w", verb, readErr)
+	}
+	if stopped == pause {
+		return stopped, false, nil
+	}
+	if err := proc.signal(pid, sig); err != nil {
+		return stopped, false, fmt.Errorf("failed to %s instance %s (pid %d): %w", verb, instanceID, pid, err)
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		stopped, readErr = proc.stopped(pid)
+		if (readErr == nil && stopped == pause) || !time.Now().Before(deadline) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	// Nothing was read, so there is nothing to record.
+	if readErr != nil {
+		return false, true, mayBeStopped(instanceID, fmt.Errorf("%s not confirmed: %w", verb, readErr))
+	}
+	return stopped, true, nil
 }
 
 // mayBeStopped adds to a failure that can leave the VMM stopped how to
