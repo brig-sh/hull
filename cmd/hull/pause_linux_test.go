@@ -78,7 +78,15 @@ func fakeProc(t *testing.T, pid int, stat, exe, cmdline string) {
 	if stat != "" {
 		write("stat", stat)
 	}
-	if cmdline != "" {
+	switch cmdline {
+	case "":
+	case "unreadable":
+		// A directory fails the read with an error that is not "no such
+		// file", as a file the caller may not read does.
+		if err := os.Mkdir(filepath.Join(dir, "cmdline"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	default:
 		write("cmdline", cmdline)
 	}
 	switch exe {
@@ -144,6 +152,8 @@ func TestLinuxVMMIsVMM(t *testing.T) {
 		{"exe unreadable, the first argument is another program", "unreadable", "/usr/bin/tail\x00-f\x00hvi\x00", hvi, false},
 		{"exe unreadable, no arguments left", "unreadable", "\x00", hvi, false},
 		{"exe unreadable and the process went before its arguments were read", "unreadable", "", hvi, false},
+		{"neither exe nor the arguments can be read", "unreadable", "unreadable", hvi, true},
+		{"a bare qemu prefix is no program", "/usr/bin/qemu-system-", "", of("qemu"), false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			fakeProc(t, 7, "7 (x) S 1", c.exe, c.cmdline)
@@ -232,6 +242,27 @@ func TestSetPausedLinux(t *testing.T) {
 			t.Fatalf("error %v", err)
 		}
 	})
+}
+
+func TestPositivelyPaused(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		proc fakeVMM
+		rec  *store.InstanceState
+		want bool
+	}{
+		{"stopped", fakeVMM{alive: true, isStopped: true}, hviRecord(false), true},
+		{"running", fakeVMM{alive: true}, hviRecord(false), false},
+		{"state cannot be read", fakeVMM{alive: true, readErr: errors.New("permission denied")}, hviRecord(false), false},
+		{"another program", fakeVMM{alive: true, stranger: true, isStopped: true}, hviRecord(false), false},
+		{"instance not running", fakeVMM{alive: true, isStopped: true}, &store.InstanceState{ID: "web", Status: "stopped", PID: fakePID}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := positivelyPaused(&c.proc, c.rec); got != c.want {
+				t.Fatalf("positivelyPaused = %v, want %v", got, c.want)
+			}
+		})
+	}
 }
 
 func TestWithPaused(t *testing.T) {

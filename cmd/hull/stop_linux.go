@@ -54,14 +54,12 @@ func stopInstance(ctx context.Context, cmd *cli.Command) error {
 	// A paused monitor cannot act on SIGTERM, and stop does not continue it:
 	// the guest then runs no further instruction. So the wait for a graceful
 	// end is skipped, and the SIGKILL that follows ends the monitor as it
-	// is. Unless the monitor positively reads as running, it is taken as
-	// paused, as on macOS.
+	// is. Only a monitor that positively reads as stopped skips the wait.
+	// One whose state cannot be read, as for a user /proc hides it from, may
+	// be running, and keeps its graceful end.
 	inst, err := containerd.LoadInstance(ctx, c, instanceID)
-	if err == nil {
-		rec := instanceRecord(inst)
-		if rec.Status == "running" && readsPaused(hostVMM, rec) {
-			timeout = 0
-		}
+	if err == nil && positivelyPaused(hostVMM, instanceRecord(inst)) {
+		timeout = 0
 	}
 	running, err := containerd.StopInstance(ctx, c, instanceID, timeout, forceKillGrace)
 	switch {

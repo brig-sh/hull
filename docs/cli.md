@@ -217,7 +217,8 @@ While an instance is paused:
   continues it, because `hull resume` does not apply there.
 - `stop` and `rm --force` kill the VMM without resuming it, so there is no
   graceful shutdown of the guest. If something else continued the VMM, so that
-  it reads as running, `stop` shuts it down gracefully.
+  it reads as running, `stop` shuts it down gracefully. On Linux `stop` also
+  shuts down gracefully a VMM whose state it cannot read.
 
 **Pause does not close network connections.** Peers see a guest that does not
 answer, and may time out or drop the connection.

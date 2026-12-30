@@ -32,7 +32,6 @@ import (
 	"github.com/urfave/cli/v3"
 
 	"github.com/brig-sh/hull/internal/containerd"
-	"github.com/brig-sh/hull/internal/hypervisors"
 	"github.com/brig-sh/hull/pkg/store"
 )
 
@@ -58,12 +57,17 @@ type linuxVMM struct{}
 // is the one containerd gave for the task a moment ago, so this only has to
 // catch a task that ended, and a pid handed to another program, since then.
 //
-// Only a process that is gone, or one that runs another program, is not the
-// monitor. A user who may not read another user's exe link reads the program
-// from the first argument instead, which anyone may read. A process whose
-// program cannot be read either way is taken as the monitor: it then counts
-// as paused where its state cannot be read, and a signal such a user sends
-// it is refused by the kernel.
+// A process that /proc does not show, or one that runs another program, is
+// not the monitor. A user who may not read another user's exe link reads the
+// program from the first argument instead, which anyone may read. A process
+// whose program cannot be read either way is taken as the monitor: it then
+// counts as paused where its state cannot be read, and a signal such a user
+// sends it is refused by the kernel.
+//
+// /proc not showing a process does not always mean that it is gone. A /proc
+// mounted to hide other users' processes, or a containerd in another PID
+// namespace, hides a live monitor the same way, and hull pause then says the
+// instance is not running. Nothing is signalled in that case.
 func (linuxVMM) isVMM(pid int, state *store.InstanceState) bool {
 	if pid <= 0 {
 		return false
@@ -107,10 +111,7 @@ func runsMonitor(name, backend string) bool {
 	if !known {
 		return true
 	}
-	if backend == string(hypervisors.QemuVmm) {
-		return strings.HasPrefix(name, want)
-	}
-	return name == want
+	return isMonitor(name, want)
 }
 
 func (linuxVMM) signal(pid int, sig syscall.Signal) error { return syscall.Kill(pid, sig) }
@@ -207,4 +208,14 @@ func setPausedLinux(proc vmmProcess, state *store.InstanceState, pause bool, tim
 // withPaused sets a record's Paused from the state of its monitor.
 func withPaused(proc vmmProcess, rec *store.InstanceState) {
 	rec.Paused = readsPaused(proc, rec)
+}
+
+// positivelyPaused reports whether a running instance's monitor reads as
+// stopped. Unlike readsPaused, a state that cannot be read is not paused.
+func positivelyPaused(proc vmmProcess, rec *store.InstanceState) bool {
+	if rec.Status != "running" || rec.PID <= 0 || !proc.isVMM(rec.PID, rec) {
+		return false
+	}
+	stopped, err := proc.stopped(rec.PID)
+	return err == nil && stopped
 }
