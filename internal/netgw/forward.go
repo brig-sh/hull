@@ -78,8 +78,9 @@ func (f Forward) String() string {
 // validate rejects a forward the gateway cannot install, and fills in the
 // defaults a caller may leave out.
 //
-// The protocol and the local address are ParseTarget's rules. The remote is checked here, because only a forward has one: it must
-// carry a port, and it must be IPv4.
+// The protocol and the local address are ParseTarget's rules. The remote is
+// checked here, because only a forward has one: it must carry a port, and it
+// must be IPv4.
 func (f *Forward) validate() error {
 	protocol, local, err := ParseTarget(f.Protocol, f.Local)
 	if err != nil {

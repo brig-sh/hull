@@ -20,12 +20,15 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/brig-sh/hull/internal/netgw"
 )
 
 // gatewaySocketGreeting is written by a staged listener to every connection
@@ -510,5 +513,30 @@ func TestClaimForwardSocketRefusesWhatIsHeld(t *testing.T) {
 		t.Fatalf("the live socket no longer answers: %v", err)
 	} else {
 		_ = c.Close()
+	}
+}
+
+// A path no gateway could bind is the caller's to fix, so /forwards answers
+// it 400. As a 500 it reads as a failure of the gateway, and is retried.
+func TestClaimForwardSocketTellsABadPathApart(t *testing.T) {
+	dir := shortSocketDir(t)
+	// Short enough to bind, and too long to stage beside.
+	deep := filepath.Join(dir, strings.Repeat("d", unixSocketPathMax-stagedSocketOverhead-len(dir)))
+	if err := os.Mkdir(deep, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ what, path, want string }{
+		{"a directory too long to stage in", socketPath(t, deep, "s"), "staging it needs"},
+		{"a path too long to bind", filepath.Join(deep, strings.Repeat("s", stagedSocketOverhead)), "the limit for a unix socket"},
+		{"a directory that does not exist", socketPath(t, dir, "none/s"), "does not exist"},
+	} {
+		l, err := claimForwardSocket(tc.path)
+		closeReturnedListener(t, l)
+		if !errors.Is(err, netgw.ErrForwardInvalid) || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v, want ErrForwardInvalid saying %q", tc.what, err, tc.want)
+		}
+		if got := forwardStatus(err); got != http.StatusBadRequest {
+			t.Errorf("%s: answered %d, want 400", tc.what, got)
+		}
 	}
 }

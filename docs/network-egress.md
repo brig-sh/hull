@@ -164,7 +164,8 @@ such gap at all.
 
 ## What the gateway refuses to start with
 
-A rule it cannot parse stops it, naming the rule. So does `--egress-allow` or
+A rule it cannot parse stops it, naming the rule. Two rules joined by a comma
+are one of those: give each its own flag. So does `--egress-allow` or
 `--egress-deny` without `--egress-default`, which would enforce nothing.
 Unknown flags are refused as they always have been, so an older gateway handed
 these flags fails rather than running wide open while its operator believes it

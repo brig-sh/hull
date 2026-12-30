@@ -17,7 +17,9 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -31,6 +33,7 @@ import (
 	"time"
 
 	"github.com/brig-sh/hull/internal/netgw"
+	"github.com/urfave/cli/v3"
 )
 
 // fakeForwards is a gateway's forwards without a gateway: the bookkeeping the
@@ -182,6 +185,8 @@ func TestForwardsAPITellsTheFailuresApart(t *testing.T) {
 			`{"local":"localhost:1","remote":"10.87.0.2:80"}`, http.StatusBadRequest},
 		{"a port outside the range a forward carries", http.MethodPost, "/forwards",
 			`{"local":"127.0.0.1:0","remote":"10.87.0.2:80"}`, http.StatusBadRequest},
+		{"a socket named by a relative path", http.MethodPost, "/forwards",
+			`{"protocol":"unix","local":"db.sock","remote":"10.87.0.2:80"}`, http.StatusBadRequest},
 		// A DELETE the gateway cannot read is the invalid it is on POST. As a
 		// 404 it reads as "that forward is gone", and a caller retries a typo.
 		{"a DELETE naming a protocol this gateway does not forward", http.MethodDelete,
@@ -338,5 +343,74 @@ func TestMemberConnTellsAProbeFromAMember(t *testing.T) {
 	_, err = io.ReadFull(m, got)
 	if err != nil || string(got) != "late" {
 		t.Errorf("after the window the switch reads %q, %v; want what the member sent", got, err)
+	}
+}
+
+// A socket's file outlives the process, so a gateway that stops removes those
+// of its forwards: the ones it started with and the ones asked for since. The
+// command is run whole, because its flag parsing is what would cut the first
+// path short at the comma.
+func TestGatewayRemovesItsForwardSocketsWhenItStops(t *testing.T) {
+	dir := shortSocketDir(t)
+	api := socketPath(t, dir, "api")
+	started := socketPath(t, dir, "a,b")
+	asked := socketPath(t, dir, "asked")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		root := &cli.Command{Name: "hull", Commands: []*cli.Command{networkGatewayCommand()}}
+		done <- root.Run(ctx, []string{"hull", "network-gateway", "--socket", socketPath(t, dir, "gw"),
+			"--api", api, "--forward", "unix:" + started + "=10.87.0.2:80"})
+	}()
+
+	client := &http.Client{Transport: &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "unix", api)
+		},
+	}}
+	defer client.CloseIdleConnections()
+	post := func(path string) (int, error) {
+		resp, err := client.Post("http://gateway/forwards", "application/json",
+			strings.NewReader(`{"protocol":"unix","local":"`+path+`","remote":"10.87.0.2:81"}`))
+		if err != nil {
+			return 0, err
+		}
+		return resp.StatusCode, resp.Body.Close()
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		code, err := post(asked)
+		if err == nil && code == http.StatusCreated {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("the gateway did not start: %v", err)
+		default:
+		}
+		if err == nil || time.Now().After(deadline) {
+			t.Fatalf("POST of a unix forward: %d, %v", code, err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if code, err := post(socketPath(t, dir, "none/s")); err != nil || code != http.StatusBadRequest {
+		t.Errorf("a socket in a missing directory: %d, %v, want 400", code, err)
+	}
+	for _, path := range []string{started, asked} {
+		if fi, err := os.Lstat(path); err != nil || fi.Mode().Type() != os.ModeSocket {
+			t.Fatalf("no socket at %s while the gateway runs: %v", path, err)
+		}
+	}
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("the gateway: %v", err)
+	}
+	for _, path := range []string{started, asked} {
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s is still there: %v", path, err)
+		}
 	}
 }

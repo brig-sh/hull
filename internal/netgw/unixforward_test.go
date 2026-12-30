@@ -234,3 +234,39 @@ func TestCloseUnixForwardsLeavesNoSocket(t *testing.T) {
 		t.Fatalf("still listed: %+v", got)
 	}
 }
+
+// A gateway that cannot install one of its forwards does not start, so nothing
+// is left to remove the sockets of the ones before it.
+func TestNewLeavesNoSocketWhenALaterForwardFails(t *testing.T) {
+	dir := unixDir(t)
+	held := filepath.Join(dir, "held")
+	if err := os.WriteFile(held, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	first := filepath.Join(dir, "first")
+	bound := false
+	_, err := New(Config{
+		MTU:               1500,
+		Subnet:            testSubnet,
+		GatewayIP:         testGatewayIP,
+		GatewayMacAddress: testGatewayMA,
+		ListenUnix: func(path string) (net.Listener, error) {
+			l, err := listenPlain(path)
+			bound = bound || err == nil
+			return l, err
+		},
+		Forwards: []Forward{
+			{Protocol: "unix", Local: first, Remote: "10.87.0.2:80"},
+			{Protocol: "unix", Local: held, Remote: "10.87.0.2:81"},
+		},
+	})
+	if !errors.Is(err, ErrForwardExists) {
+		t.Fatalf("New: %v is not ErrForwardExists", err)
+	}
+	if !bound {
+		t.Fatal("the first forward was never bound, so this shows nothing")
+	}
+	if _, err := os.Lstat(first); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the socket of the first forward is still there: %v", err)
+	}
+}

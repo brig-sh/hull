@@ -143,6 +143,10 @@ dropped. With --api, GET /diverts lists the diverts and their counters.
 The gateway's own address (--gateway-ip) is never dialed. Its DNS port and
 the ports a --divert names are served, and every other connection to it is
 reset (TCP) or dropped (UDP).`),
+		// urfave/cli splits a slice flag's value on commas unless told not
+		// to, and a socket path may hold one. Split, the path loses its end
+		// and the error quotes half of what was passed.
+		DisableSliceFlagSeparator: true,
 		Flags: []cli.Flag{
 			&cli.StringFlag{Name: "socket", Required: true, Usage: "control socket path (required)"},
 			&cli.StringFlag{Name: "api", Usage: "HTTP API socket path (probe, leases, /forwards, /diverts, /members, /egress and /cut)"},
@@ -847,9 +851,32 @@ func claimOwnerOnlyUnixSocket(path string) (net.Listener, error) {
 // claimForwardSocket claims the socket of a unix forward as the API socket is
 // claimed. Whoever can open it reaches the guest's port, so it is its owner's
 // alone, and a path that something else holds is refused.
+//
+// The path is the caller's own, so one that no gateway could bind is a forward
+// that cannot be read rather than a failure of this gateway: 400 on /forwards,
+// where a caller would retry a 500.
+//
+// # Errors
+//
+// Returns netgw.ErrForwardInvalid when the path or its staged name is too long
+// for a socket, or when its directory does not exist. The other errors are
+// those of claimOwnerOnlyUnixSocket.
 func claimForwardSocket(path string) (net.Listener, error) {
-	return claimOwnerOnly("forward", path, "use a shorter socket path",
-		"use a socket path in a shorter directory", "use a socket path in a directory this user can write")
+	const what, shorten, inShorterDir = "forward", "use a shorter socket path", "use a socket path in a shorter directory"
+	parent := filepath.Dir(path)
+	err := checkUnixSocketPathRemedy(what, path, shorten)
+	if err == nil {
+		err = checkStagedSocketPath(what, path, parent, inShorterDir)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", netgw.ErrForwardInvalid, err)
+	}
+	// Without this the claim file fails first, and its error tells the caller
+	// to remove a file that is not there.
+	if _, err := os.Stat(parent); errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("%w: directory %s does not exist", netgw.ErrForwardInvalid, parent)
+	}
+	return claimOwnerOnly(what, path, shorten, inShorterDir, "use a socket path in a directory this user can write")
 }
 
 // claimOwnerOnly is claimOwnerOnlyUnixSocket for the socket what names in an
@@ -914,8 +941,8 @@ const stagedSocketName = "s"
 // separators.
 const stagedSocketOverhead = len(stagingPrefix) + 10 + len(stagedSocketName) + 2
 
-// checkStagedSocketPath rejects the path of a staged socket whose directory leaves no
-// room to stage it.
+// checkStagedSocketPath rejects the path of a staged socket whose directory
+// leaves no room to stage it.
 //
 // The refusal names the path the caller gave and the length staging needs.
 // Naming the staged path instead reports a directory this gateway invented

@@ -240,9 +240,9 @@ connection and sends nothing.
 `local` must be an absolute path with no `.`, `..` or doubled slash in it, at
 most 103 bytes long, in a directory that exists. The gateway binds the socket
 under a temporary name in that directory first, which leaves about 80 bytes
-for the directory. A path that a live socket or any other file holds is a 409,
-and the gateway leaves what is there alone. It clears a socket that nobody
-listens on.
+for the directory. A path that breaks one of these rules is a 400. A path that
+a live socket or any other file holds is a 409, and the gateway leaves what is
+there alone. It clears a socket that nobody listens on.
 
 A `DELETE` with `protocol=unix` removes the socket, and so does a clean stop
 of the gateway. The claim file, `<socket>.claim`, stays, as it does for the
