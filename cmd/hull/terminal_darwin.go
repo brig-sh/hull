@@ -5,6 +5,8 @@ package main
 import (
 	"syscall"
 	"unsafe"
+
+	"golang.org/x/sys/unix"
 )
 
 func getTermios(fd int) (*syscall.Termios, error) {
@@ -62,6 +64,20 @@ func makeRawTerminal(fd int) (*syscall.Termios, error) {
 func isTerminal(fd int) bool {
 	_, err := getTermios(fd)
 	return err == nil
+}
+
+// terminalHungUp reports whether fd, which was a terminal, has lost its other
+// end. Two checks, because macOS has two states for it. Once the pty master is
+// closed, poll says POLLHUP while tcgetattr still succeeds. Once the session
+// leader has exited too, the terminal is revoked: tcgetattr fails, and poll
+// says POLLNVAL, which it also says of a live /dev/tty.
+func terminalHungUp(fd int) bool {
+	if !isTerminal(fd) {
+		return true
+	}
+	fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
+	n, err := unix.Poll(fds, 0)
+	return err == nil && n > 0 && fds[0].Revents&unix.POLLHUP != 0
 }
 
 // claimForeground makes this process's group the terminal's foreground

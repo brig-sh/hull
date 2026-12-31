@@ -143,9 +143,24 @@ the agent socket rather than writing it to a file. The host `TERM` is applied
 as a default that an explicit `--env TERM` beats.
 
 `hull exec` propagates the guest command's exit code as its own exit status.
-On Linux it runs the command through containerd and urunc, which changes
-what `--user` takes, which signals reach the command, and how `-t` sizes and
-filters the terminal; see [Building on Linux](build.md#building-on-linux).
+
+On macOS, SIGHUP, SIGINT and SIGTERM sent to `hull exec` go to the guest
+command, with `-t` or without. hull then waits for the command and exits with
+its status. The signal goes to the command alone, not to its process group. A
+command that ignores it keeps hull waiting: an interactive shell ignores
+SIGTERM, so use SIGHUP to end one. With `-t` on a terminal, Ctrl-C reaches the
+guest as a byte, not as a signal. A SIGHUP that hull was started with ignored,
+as under `nohup`, stays ignored.
+
+If the terminal on hull's stdin closes, the command gets SIGHUP. If it has
+not ended 2 to 4 seconds later, hull closes the session, which kills the
+command, and exits with status 1. This does not apply under `nohup`, or when
+stdin is not a terminal. To read the command's own status, keep the terminal
+open until hull exits.
+
+On Linux `hull exec` runs the command through containerd and urunc, which
+changes what `--user` takes, which signals reach the command, and how `-t`
+sizes and filters the terminal; see [Building on Linux](build.md#building-on-linux).
 
 ## `hull pause` and `hull resume`
 

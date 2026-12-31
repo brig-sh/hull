@@ -19,13 +19,16 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"syscall"
+	"time"
 
 	"github.com/NOFireAI/urunit/go/agentproto"
 	"github.com/urfave/cli/v3"
@@ -60,6 +63,16 @@ func bundleUser(bundleDir string) string {
 	}
 	return fmt.Sprintf("%d:%d", spec.Process.User.UID, spec.Process.User.GID)
 }
+
+const (
+	// hangupPoll is how often a session looks whether its terminal is gone.
+	hangupPoll = time.Second
+	// hangupSettle is how long the kernel's SIGHUP may take to follow.
+	hangupSettle = 500 * time.Millisecond
+	// hangupGrace is how long the command has to end after the SIGHUP of a
+	// terminal that closed. urunc gives it the same on Linux.
+	hangupGrace = 2 * time.Second
+)
 
 func execInstance(_ context.Context, cmd *cli.Command) error {
 	instanceID, argv, err := execArgs(cmd)
@@ -136,6 +149,21 @@ func execInstance(_ context.Context, cmd *cli.Command) error {
 		Rows: opts.rows,
 		Cols: opts.cols,
 	}
+	// Signals that would end hull go to the command instead, and hull then
+	// exits with the command's status. That includes a SIGINT under -t: raw
+	// mode turns ^C into a byte, so one that arrives was sent by a process,
+	// and dying of it would leave the terminal raw. They are caught from
+	// before the command can start, so none is lost while it does, and none
+	// ends hull once the terminal is raw. A SIGHUP that hull was started with
+	// ignored, as nohup does, is not meant for the command either.
+	sigs := make(chan os.Signal, 4)
+	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
+	hupIgnored := signal.Ignored(syscall.SIGHUP)
+	if !hupIgnored {
+		signal.Notify(sigs, syscall.SIGHUP)
+	}
+	defer signal.Stop(sigs)
+
 	if err := writeJSON(agentproto.TypeOpen, req); err != nil {
 		return fmt.Errorf("send open request: %w", err)
 	}
@@ -149,16 +177,47 @@ func execInstance(_ context.Context, cmd *cli.Command) error {
 			return fmt.Errorf("set raw mode: %w", err)
 		}
 		defer restoreTerminal(origTermios)
-	} else {
-		// Without a raw-mode tty, forward termination signals explicitly.
-		sigs := make(chan os.Signal, 1)
-		signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
-		go func() {
-			for sig := range sigs {
-				if s, ok := sig.(syscall.Signal); ok {
-					_ = writeJSON(agentproto.TypeSignal, agentproto.Signal{Signal: int(s)})
-				}
+	}
+
+	// lastHUP is when a SIGHUP last went to the command, in Unix nanoseconds.
+	var lastHUP atomic.Int64
+	forward := func(sig syscall.Signal) {
+		if sig == syscall.SIGHUP {
+			lastHUP.Store(time.Now().UnixNano())
+		}
+		_ = writeJSON(agentproto.TypeSignal, agentproto.Signal{Signal: int(sig)})
+	}
+	go func() {
+		for sig := range sigs {
+			if s, ok := sig.(syscall.Signal); ok {
+				forward(s)
 			}
+		}
+	}()
+
+	// A command that ignores SIGHUP must not keep hull, and itself, running
+	// behind a terminal that was closed. Closing the connection makes the
+	// agent kill the command.
+	var hungUp atomic.Bool
+	if stdinIsTTY && !hupIgnored {
+		go func() {
+			var alive int64 // when the terminal was last seen open
+			for now := time.Now(); !terminalHungUp(stdinFd); now = time.Now() {
+				alive = now.UnixNano()
+				time.Sleep(hangupPoll)
+			}
+			// The kernel signals only the processes the terminal controls,
+			// so the command may not have had its SIGHUP. Give the kernel's
+			// time to arrive, so as not to send a second one. The write can
+			// block on a guest that reads nothing, and must not hold up the
+			// end.
+			time.Sleep(hangupSettle)
+			if lastHUP.Load() <= alive {
+				go forward(syscall.SIGHUP)
+			}
+			time.Sleep(hangupGrace)
+			hungUp.Store(true)
+			_ = conn.Close()
 		}()
 	}
 
@@ -204,6 +263,9 @@ func execInstance(_ context.Context, cmd *cli.Command) error {
 		f, rerr := agentproto.ReadFrame(conn)
 		if rerr != nil {
 			restoreTerminal(origTermios)
+			if hungUp.Load() {
+				return errors.New("the terminal was closed and the command did not end on SIGHUP: hull ended the session")
+			}
 			return fmt.Errorf("connection to guest agent lost: %w", rerr)
 		}
 		switch f.Type {
