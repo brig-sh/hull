@@ -37,6 +37,11 @@ import (
 // numericUser in internal/containerd.
 const execUserUsage = "run as this guest user (uid, uid:gid, or root); default: the instance's user"
 
+// execTTYSignals is capabilities.exec.ttySignals: execInstance hands the
+// signals to the exec process under a terminal too. Under urunc the command
+// then gets SIGHUP for either one, and SIGKILL 2 seconds later.
+const execTTYSignals = true
+
 // execInstance runs a command in an instance's guest through containerd,
 // and ends hull with the command's exit status.
 func execInstance(ctx context.Context, cmd *cli.Command) error {

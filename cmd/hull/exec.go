@@ -74,6 +74,11 @@ const (
 	hangupGrace = 2 * time.Second
 )
 
+// execTTYSignals is capabilities.exec.ttySignals: execInstance passes the
+// signals on under a terminal too. The tests in exec_signal_darwin_test.go
+// hold it to that.
+const execTTYSignals = true
+
 func execInstance(_ context.Context, cmd *cli.Command) error {
 	instanceID, argv, err := execArgs(cmd)
 	if err != nil {

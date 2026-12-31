@@ -89,6 +89,14 @@ type capabilities struct {
 	Run *runCapabilities `json:"run,omitempty"`
 	// Pause is absent when this binary has no pause command.
 	Pause *pauseCapabilities `json:"pause,omitempty"`
+	// Exec is absent when this binary has no exec command.
+	Exec *execCapabilities `json:"exec,omitempty"`
+}
+
+type execCapabilities struct {
+	// TTYSignals is exec -t on a terminal passing SIGHUP and SIGTERM to the
+	// command and exiting with the command's status.
+	TTYSignals bool `json:"ttySignals"`
 }
 
 type pauseCapabilities struct {
@@ -128,6 +136,9 @@ func capabilitiesOf(root *cli.Command) capabilities {
 	}
 	if root.Command("pause") != nil {
 		c.Pause = &pauseCapabilities{HVI: pausePlatform && pauseBackend(string(hypervisors.HviVmm))}
+	}
+	if root.Command("exec") != nil {
+		c.Exec = &execCapabilities{TTYSignals: execTTYSignals}
 	}
 	return c
 }
