@@ -166,3 +166,24 @@ func TestCapabilitiesReportRunHostname(t *testing.T) {
 		t.Errorf("capabilities.run of a run without --hostname = %v, want hostname false", got)
 	}
 }
+
+// capabilities.exec.ttySignals tells a caller that signalling hull exec -t
+// ends the command rather than hull. A tree with no exec leaves it out.
+func TestCapabilitiesReportExecTTYSignals(t *testing.T) {
+	blob, err := json.Marshal(capabilitiesOf(newApp()))
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var got struct {
+		Exec map[string]bool `json:"exec"`
+	}
+	if err := json.Unmarshal(blob, &got); err != nil {
+		t.Fatalf("unmarshal %s: %v", blob, err)
+	}
+	if !got.Exec["ttySignals"] {
+		t.Errorf("capabilities.exec = %v, want ttySignals true", got.Exec)
+	}
+	if capabilitiesOf(&cli.Command{Name: "hull"}).Exec != nil {
+		t.Error("a tree with no exec reports an exec capability")
+	}
+}

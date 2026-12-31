@@ -367,7 +367,8 @@ It does not need to parse `--help` or match error text.
     },
     "pause": {
       "hvi": true
-    }
+    },
+    "exec": { "ttySignals": true }
   }
 }
 ```
@@ -381,6 +382,7 @@ It does not need to parse `--help` or match error text.
 | `gateway.cut` | `hull network-gateway` takes `--cut` and serves `/cut` |
 | `run.hostname` | `hull run` takes `--hostname` |
 | `pause.hvi` | `hull pause` and `hull resume` work on an `hvi` instance: macOS only |
+| `exec.ttySignals` | `hull exec -t` on a terminal passes SIGHUP and SIGTERM to the command and exits with its status. On Linux under urunc, either one reaches the command as SIGHUP, with SIGKILL 2 seconds later |
 
 A value says what is built into this binary on this platform. It does not
 say what the host allows at the moment. hull reads each value from the code
