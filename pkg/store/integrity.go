@@ -47,7 +47,10 @@ const rootfsEntriesFile = "rootfs-entries"
 // and a pull is not failed over a count. Only a rootfs that is not there at
 // all is an error.
 func CountRootfsEntries(imageDir string) (int, error) {
-	root := filepath.Join(imageDir, "rootfs")
+	return countEntries(filepath.Join(imageDir, "rootfs"))
+}
+
+func countEntries(root string) (int, error) {
 	n := -1 // the root is visited first and does not count
 	err := filepath.WalkDir(root, func(path string, _ fs.DirEntry, err error) error {
 		if err != nil {
@@ -72,7 +75,13 @@ func CountRootfsEntries(imageDir string) (int, error) {
 // rename that publishes it, so a published image always carries the count it
 // was published with.
 func WriteRootfsEntries(imageDir string) error {
-	n, err := CountRootfsEntries(imageDir)
+	return WriteTreeEntries(imageDir, filepath.Join(imageDir, "rootfs"))
+}
+
+// WriteTreeEntries records in imageDir the entry count of tree, which is
+// about to be renamed to its rootfs/. The count is there before the tree is.
+func WriteTreeEntries(imageDir, tree string) error {
+	n, err := countEntries(tree)
 	if err != nil {
 		return fmt.Errorf("failed to count the rootfs entries: %w", err)
 	}
@@ -166,7 +175,15 @@ func (s *Store) VerifyImage(digest string) error {
 // the ErrImageDamaged error for a shortfall, nil for a tree that is whole or
 // unrecorded, and any other error for a record or a tree that could not be
 // read.
+//
+// An image with no rootfs/ is checked by the size of its ext4 image instead.
 func (s *Store) rootfsShort(imageDir string) (short error, err error) {
+	if ok, err := isDir(filepath.Join(imageDir, "rootfs")); err == nil && !ok {
+		if damage := lowerOnlyDamage(imageDir); damage != nil {
+			return nil, fmt.Errorf("%w: %w", ErrImageDamaged, damage)
+		}
+		return nil, nil
+	}
 	recorded, ok, err := readRootfsEntries(imageDir)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrImageDamaged, err)

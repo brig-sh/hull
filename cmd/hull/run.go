@@ -578,6 +578,19 @@ func runInstance(ctx context.Context, cmd *cli.Command) error {
 		annotationOverrides[ociclient.BootInitrdAnnotation] != ""
 	unikernelType, unikernelTypeDeclared := unikernelFamily(ociSpec.Annotations, containerBoot)
 
+	// An image pulled for overlay-block can have no rootfs/. Every other root
+	// layout reads the tree, so it is unpacked here, once the layout is known
+	// and before anything looks in it for a kernel.
+	if !strings.HasPrefix(imageDigest, "local:") && !bootsFromLower(containerBoot, rootfsTypeOverride) &&
+		!s.HasRootfs(imageDigest) {
+		if err := client.EnsureRootfs(ctx, imageDigest, pullPolicy != pullNever); err != nil {
+			return err
+		}
+		if err := client.LinkRootfs(bundleDir, imageDigest); err != nil {
+			return err
+		}
+	}
+
 	// Create VMM instance
 	vmm, err := hypervisors.NewVMM(vmmType)
 	if err != nil {

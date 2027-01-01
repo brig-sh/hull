@@ -26,6 +26,7 @@ import (
 	"strings"
 
 	"github.com/brig-sh/hull/internal/hypervisors"
+	"github.com/brig-sh/hull/pkg/store"
 )
 
 // rootfsUpperDiskSize is the apparent size of an ext4 upper layer. The file is
@@ -105,6 +106,12 @@ func prepareRootfsUpper(instanceDir, kind string) (string, error) {
 	return "", fmt.Errorf("HULL_HVI_ROOTFS_UPPER must be virtiofs or block (got %q)", kind)
 }
 
+// bootsFromLower reports whether the run takes its root from the image's ext4
+// image, and so does not read the unpacked tree.
+func bootsFromLower(containerBoot bool, rootfsType string) bool {
+	return containerBoot && rootfsType != "block" && os.Getenv("HULL_ROOTFS_MODE") == rootfsModeOverlayBlock
+}
+
 // overlayBlockRootfs is the disk layout of HULL_ROOTFS_MODE=overlay-block.
 type overlayBlockRootfs struct {
 	// disks go on the VMM's command line in this order, so the lower is
@@ -117,11 +124,11 @@ type overlayBlockRootfs struct {
 }
 
 // prepareOverlayBlockRootfs returns the overlay-block layout for an instance
-// of the image whose store rootfs is imageRootfs: the image's cached read-only
+// of the image whose files are in imageRootfs: the image's cached read-only
 // ext4 as the lower and the instance's own sparse ext4 as the upper.
 //
 // imagesDir is the store's images/ directory, and imageRootfs must be the
-// rootfs of an image directly under it. A local OCI bundle (hull run ./dir)
+// rootfs, or the boot-files of an image without one, directly under it. A local OCI bundle (hull run ./dir)
 // is copied into the instance, and its rootfs is named rootfs too: a lower
 // built beside it would be rebuilt on every run, and a rootfs.ext4 the bundle
 // ships, having no unpack-schema stamp to be older than, would be attached as
@@ -149,10 +156,10 @@ func prepareOverlayBlockRootfs(ctx context.Context, imagesDir, imageRootfs, inst
 	}, nil
 }
 
-// storeImageRootfs reports whether imageRootfs is <imagesDir>/<image>/rootfs,
-// symlinks resolved on both sides.
+// storeImageRootfs reports whether imageRootfs is <imagesDir>/<image>/rootfs
+// or <imagesDir>/<image>/boot-files, symlinks resolved on both sides.
 func storeImageRootfs(imagesDir, imageRootfs string) bool {
-	if filepath.Base(imageRootfs) != "rootfs" {
+	if base := filepath.Base(imageRootfs); base != "rootfs" && base != store.BootFilesDir {
 		return false
 	}
 	images, err := filepath.EvalSymlinks(imagesDir)

@@ -78,6 +78,7 @@ type Flat struct {
 	dirs    []flatDir
 	sources []*source // in (layer, tar index) order, only live ones
 	count   int
+	root    *node
 }
 
 type flatDir struct {
@@ -218,7 +219,16 @@ func flatten(layers []Layer, lim limits) (*Flat, error) {
 		}
 	}
 	f.count += len(f.dirs)
+	f.root = root
 	return f, nil
+}
+
+// has reports whether the merged tree holds an entry at the cleaned name,
+// reached through symlinked directories if need be. A symlink counts as an
+// entry itself, wherever it leads.
+func (f *Flat) has(name string) bool {
+	_, err := lookup(f.root, splitName(name))
+	return !errors.Is(err, errNotFound)
 }
 
 // whiteoutType marks a layer entry that only deletes.

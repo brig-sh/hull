@@ -125,6 +125,11 @@ func TestBuildLowerCapture(t *testing.T) {
 			t.Errorf("Captured has %q, which is not a regular file in the image", k)
 		}
 	}
+	// What the image has but could not be captured is named; what it does not
+	// have is in neither.
+	if got := strings.Join(info.NotCaptured, " "); got != "etc lib/libfoo.so" {
+		t.Errorf("NotCaptured = %q, want etc and lib/libfoo.so", got)
+	}
 	if len(info.Captured) != len(want) {
 		t.Errorf("Captured has %d keys, want %d", len(info.Captured), len(want))
 	}

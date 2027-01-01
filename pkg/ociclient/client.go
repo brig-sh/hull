@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/brig-sh/hull/internal/imageplatform"
+	"github.com/brig-sh/hull/internal/pullprogress"
 	"github.com/brig-sh/hull/pkg/store"
 	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/crane"
@@ -285,44 +286,15 @@ func (c *Client) PullPlatform(ctx context.Context, ref, platformStr string) (*Pu
 
 	// The compressed layers go to the store's blob directory first, the
 	// missing ones several at a time. The rootfs and the lower image are
-	// both built from those files, at the same time.
+	// both built from those files.
 	local, err := c.fetchBlobs(ctx, layers)
 	if err != nil {
 		return nil, fmt.Errorf("failed to download layers: %w", err)
 	}
 	lowerPath := filepath.Join(tmpDir, LowerRootfsName)
-	lowerDone := make(chan error, 1)
-	if buildsLowerAtPull() {
-		go func() { lowerDone <- buildLower(local, lowerPath) }()
-	} else {
-		lowerDone <- errSkipLower
-	}
-	// The staging directory is removed on a failed pull, so the build
-	// writing into it has finished first.
-	lowerWaited := false
-	waitLower := func() error {
-		if lowerWaited {
-			return nil
-		}
-		lowerWaited = true
-		return <-lowerDone
-	}
-	defer func() { _ = waitLower() }()
-
-	prog := newProgress(c.Quiet, len(layers), totalSize)
-	if err := UnpackLayers(local, filepath.Join(tmpDir, "rootfs"), prog); err != nil {
-		return nil, fmt.Errorf("failed to unpack layers: %w", err)
-	}
-	prog.done()
-	// A lower that failed to build is left to the first run, which builds it
-	// from the rootfs as before.
-	lowerBuilt := false
-	switch lerr := waitLower(); {
-	case lerr == nil:
-		lowerBuilt = true
-	case errors.Is(lerr, errSkipLower):
-	default:
-		log.Warnf("the read-only rootfs image was not built during the pull, the first run builds it: %v", lerr)
+	hasTree, lowerBuilt, err := c.buildTree(local, tmpDir, labels, totalSize)
+	if err != nil {
+		return nil, err
 	}
 	if err := storeImageConfig(tmpDir, config); err != nil {
 		return nil, fmt.Errorf("failed to store image config: %w", err)
@@ -349,8 +321,10 @@ func (c *Client) PullPlatform(ctx context.Context, ref, platformStr string) (*Pu
 	}
 	// And the size of the tree it was published with, so a later pull can tell
 	// whether it is still all there.
-	if err := store.WriteRootfsEntries(tmpDir); err != nil {
-		return nil, fmt.Errorf("failed to record the rootfs entry count: %w", err)
+	if hasTree {
+		if err := store.WriteRootfsEntries(tmpDir); err != nil {
+			return nil, fmt.Errorf("failed to record the rootfs entry count: %w", err)
+		}
 	}
 
 	// An instance may have started on the image while the layers were
@@ -419,6 +393,59 @@ func (c *Client) PullPlatform(ctx context.Context, ref, platformStr string) (*Pu
 		Labels:    labels,
 		Platforms: platforms,
 	}, nil
+}
+
+// buildTree fills the staging directory dir from the image's layers, and
+// reports whether it holds rootfs/ and whether it holds the ext4 image.
+//
+// It writes both at the same time, or the ext4 image alone when that is all
+// the run needs; see lowerOnlyPull.
+func (c *Client) buildTree(layers []v1.Layer, dir string, labels map[string]string, totalSize int64) (hasTree, hasLower bool, err error) {
+	lowerErr := errSkipLower
+	var building chan error
+	switch {
+	case lowerOnlyPull(labels):
+		var line *pullprogress.Line
+		if !c.Quiet {
+			line = pullprogress.New(os.Stderr)
+			line.Draw("pull: building "+LowerRootfsName, true)
+		}
+		lowerErr = buildLowerOnly(layers, dir)
+		if line != nil {
+			line.Done("pull: built " + LowerRootfsName)
+		}
+		if lowerErr == nil {
+			return false, true, nil
+		}
+		if errors.Is(lowerErr, errNeedsRootfs) {
+			log.Debugf("unpacking the rootfs as well: %v", lowerErr)
+			lowerErr = nil
+		}
+	case buildsLowerAtPull():
+		building = make(chan error, 1)
+		go func() {
+			_, err := buildLower(layers, filepath.Join(dir, LowerRootfsName), nil)
+			building <- err
+		}()
+	}
+
+	prog := newProgress(c.Quiet, len(layers), totalSize)
+	unpackErr := UnpackLayers(layers, filepath.Join(dir, "rootfs"), prog)
+	// The caller removes dir after a failure, so the build writing into it
+	// has to finish first.
+	if building != nil {
+		lowerErr = <-building
+	}
+	if unpackErr != nil {
+		return false, false, fmt.Errorf("failed to unpack layers: %w", unpackErr)
+	}
+	prog.done()
+	// A lower that failed to build is left to the first run, which builds it
+	// from the rootfs as before.
+	if lowerErr != nil && !errors.Is(lowerErr, errSkipLower) {
+		log.Warnf("the read-only rootfs image was not built during the pull, the first run builds it: %v", lowerErr)
+	}
+	return true, lowerErr == nil, nil
 }
 
 // imageHeld returns the ids of the instances the image on disk must be kept

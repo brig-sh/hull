@@ -64,21 +64,8 @@ func (c *Client) GenerateBundle(bundleDir, imageDigest string, imgConfig *v1.Con
 		return fmt.Errorf("failed to create bundle directory: %w", err)
 	}
 
-	// Create rootfs symlink to the image rootfs
-	rootfsLink := filepath.Join(bundleDir, "rootfs")
-	// rootfs may be a clone of the image rather than a link to it, with the
-	// image's read-only directories.
-	if err := store.RemoveTree(rootfsLink); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("failed to remove existing rootfs symlink: %w", err)
-	}
-
-	// Use absolute symlink to the image rootfs directory
-	// Use digest as-is since it's stored exactly as returned (with "sha256:" prefix if present)
-	storeRoot := c.store.RootDir()
-	absTarget := filepath.Join(storeRoot, "images", imageDigest, "rootfs")
-
-	if err := os.Symlink(absTarget, rootfsLink); err != nil {
-		return fmt.Errorf("failed to create rootfs symlink: %w", err)
+	if err := c.LinkRootfs(bundleDir, imageDigest); err != nil {
+		return err
 	}
 
 	// Create OCI runtime spec
@@ -96,6 +83,24 @@ func (c *Client) GenerateBundle(bundleDir, imageDigest string, imgConfig *v1.Con
 	}
 
 	log.Debugf("Bundle created at %s", bundleDir)
+	return nil
+}
+
+// LinkRootfs points the bundle's rootfs at the image's files: its rootfs/, or
+// the few files saved in its place when the image was published without one.
+// Call it again after EnsureRootfs.
+func (c *Client) LinkRootfs(bundleDir, imageDigest string) error {
+	rootfsLink := filepath.Join(bundleDir, "rootfs")
+	// rootfs may be a clone of the image rather than a link to it, with the
+	// image's read-only directories.
+	if err := store.RemoveTree(rootfsLink); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("failed to remove existing rootfs symlink: %w", err)
+	}
+	// The digest is used as is: the store names the directory with its
+	// "sha256:" prefix.
+	if err := os.Symlink(c.store.ImageFilesDir(imageDigest), rootfsLink); err != nil {
+		return fmt.Errorf("failed to create rootfs symlink: %w", err)
+	}
 	return nil
 }
 

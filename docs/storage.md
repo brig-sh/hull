@@ -151,7 +151,7 @@ Without `--all`, prune removes only what no run could ever choose:
 |---|---|
 | `<digest>.tmp-<pid>` | a half-unpacked image from an interrupted pull. Otherwise swept only at the start of the next pull, which applies the same lock check |
 | `<digest>.old-<pid>-<unique>` | the previous image, renamed aside by an interrupted pull or image removal |
-| an image with no `rootfs/`, or one stamped with an older unpack schema | it satisfies no cache lookup; the next run re-pulls it |
+| an image with no `rootfs/` and no usable `rootfs.ext4` with `boot-files/`, or one stamped with an older unpack schema | it satisfies no cache lookup; the next run re-pulls it |
 | an image directory whose `image.json` cannot be read | invisible to `hull images`, and to everything else |
 | a digest superseded by a later **complete** pull of the same reference and platform | `hull run` already resolves that group to the newest complete entry. A run that pins the older digest re-pulls it |
 | a blob in `blobs/sha256/` that no image prune keeps names, or a layer download that never finished | the next pull that needs the layer downloads it again. A blob touched in the last hour is kept, since a pull in progress reads its blobs before its image record names them. The age is checked again right before the delete, so a pull that reuses a listed blob keeps it |
@@ -189,11 +189,14 @@ in the name only keeps two pulls' directories apart.
 ├── images/<manifest-digest>/    image cache
 │   ├── image.json
 │   ├── oci-config.json
-│   ├── rootfs/                  the unpacked image
+│   ├── rootfs/                  the unpacked image; absent after an overlay-block pull, see below
 │   ├── unpack-schema            the layout version rootfs/ was written with
 │   ├── rootfs-entries           how many entries rootfs/ held when published
 │   ├── rootfs.ext4              read-only ext4 of the image, for HULL_ROOTFS_MODE=overlay-block, 0400
-│   └── rootfs.ext4.lock         flock serializing that build
+│   ├── rootfs.ext4.lock         flock serializing that build
+│   ├── boot-files/              etc/passwd, etc/group and etc/hosts of an image pulled without rootfs/
+│   ├── rootfs-ext4-size         the size of rootfs.ext4 in such an image
+│   └── rootfs.lock              flock serializing a later unpack of rootfs/
 ├── assets/                      generic boot assets, shared across instances
 │   ├── Image                    the kernel; bzImage on amd64
 │   ├── container-initrd
@@ -481,7 +484,8 @@ correct only when the guest is the sole writer.
 
 A cached image lives at `<store>/images/<manifest-digest>/`. It counts as a hit
 only when its `image.json`, its unpacked `rootfs/` and a matching unpack-schema
-stamp are all present. Metadata alone is a miss, so an interrupted pull heals
+stamp are all present. In place of `rootfs/` it can have a `rootfs.ext4` of the
+recorded size and `boot-files/`. Metadata alone is a miss, so an interrupted pull heals
 itself on the next run instead of poisoning every later one. The current layout
 version is 3; bumping it makes every older rootfs a miss that gets re-unpacked.
 
@@ -530,11 +534,33 @@ checked against its digest before a pull reuses it, and a damaged one is
 downloaded again.
 
 The pull then builds `rootfs/` and `rootfs.ext4` from those files at the same
-time. `rootfs.ext4` comes straight from the layer tars, with the ownership,
+time, or `rootfs.ext4` alone for an `overlay-block` run, as described below. `rootfs.ext4` comes straight from the layer tars, with the ownership,
 modes and extended attributes they carry, so an `overlay-block` run finds it
 ready. `HULL_PULL_LOWER=0` skips that build, and the first `overlay-block` run
 of the image builds it from `rootfs/` with `mke2fs`, as it does for an image
 pulled by an older hull or a build that failed.
+
+### Images without `rootfs/`
+
+A pull with `HULL_ROOTFS_MODE=overlay-block` set, which includes the pull a
+`hull run` does, keeps only `rootfs.ext4` on macOS. That run boots the ext4
+image, and the files hull reads on the host (`etc/passwd`, `etc/group` and
+`etc/hosts`) are saved in `boot-files/`. The pull still unpacks `rootfs/` when:
+
+- the variable is unset, or `HULL_PULL_LOWER=0` is set
+- the image has a `com.urunc.*` label or a `urunc.json`
+- one of the saved files is not a plain file, for example a symlink
+- `rootfs.ext4` could not be built
+
+A run in any other mode needs `rootfs/`. The first one unpacks it from the
+layers in the store, and it stays there for later runs. A layer that is missing
+or damaged is downloaded again, except with `--pull=never`, where the run fails
+and names the layer.
+
+An image that already has both keeps both until it is removed. A hull from
+before this form existed sees an image without `rootfs/` as incomplete: its next
+run pulls the image again, and its `hull prune` removes the image if no instance
+refers to it.
 
 Pulling a republished tag adds a new digest without retiring the old one, so
 several image directories can answer one tag. The most recently pulled complete
