@@ -106,8 +106,24 @@ Artifacts live in `<store>/instances/<name>/checkpoint/`:
   (Virtualization.framework refuses to save configurations containing one);
   the runner never drove the balloon, so nothing is lost.
 - Instances started on the user-mode network **gateway** re-join it at
-  restore: pass `--gateway-sock` to `restore`. NAT instances keep their MAC,
-  so the DHCP lease (and recorded IP) carries over.
+  restore: pass `--gateway-sock` to `restore`. The guest keeps its address,
+  so the recorded IP carries over.
+- A checkpoint taken while the instance ran on **Apple NAT**, which
+  `vz-runner` no longer attaches, is **refused by `restore`**: `the checkpoint
+  for <id> ran on Apple NAT, which vz no longer attaches`. Its recorded
+  command line names neither the gateway (`--net-fd`) nor no network
+  (`--no-net`). Run the instance again with `--gateway-sock`, or with
+  `--net none`, and checkpoint that.
+- **`vz-runner` saves and restores under its Seatbelt profile.** The profile
+  allows read and write under the state directory and read of each writable
+  disk a checkpoint clones, and the clones are made with `clonefile(2)` in
+  process rather than by running `/bin/cp -c`. It also allows `sysctl-read`
+  of `kern.hv_support` and `hw.*`, because `saveMachineStateTo` re-validates
+  the configuration; without them Virtualization.framework aborts during a
+  checkpoint on macOS 27.0.1. See [backends.md](backends.md#vz).
+- A Vz restore fails with "permission denied" while the console is locked.
+  That predates the Seatbelt profile and happens with an unconfined
+  `vz-runner` too.
 - An instance that shared a directory by descriptor (`run --shared-dir-fd`)
   is **refused by `restore`**. The descriptor did not survive the process it
   was passed to, so the path it named is no longer pinned: the directory can
@@ -122,7 +138,7 @@ Artifacts live in `<store>/instances/<name>/checkpoint/`:
   |---|---|
   | `--detach`, `-d` | works as on `run` |
   | `--gateway-sock` | works as on `run`; this is how a gateway instance re-joins |
-  | `--wait-ip` | **no effect.** `restore` tells the launcher there is no NAT networking, which is the same condition that gates the IP-discovery step off entirely |
+  | `--wait-ip` | **no effect.** `restore` tells the launcher the instance has no network, which gates the IP-discovery step off entirely. The guest resumes with its address in memory, so the recorded IP stays valid |
   | `--stop-grace` | **does not reach the runner.** The grace value the runner uses comes from the command line recorded at the original `run`. This option only affects hull's own force-kill timer in a foreground restore |
 - Restoring requires the stored launch configuration to be identical.
   `restore` re-uses the instance's recorded command line, so this holds

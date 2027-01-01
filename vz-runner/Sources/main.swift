@@ -3,6 +3,238 @@ import Virtualization
 import Darwin
 import AppKit
 
+// MARK: - Seatbelt confinement
+//
+// vz-runner confines itself with a deny-default Seatbelt profile once the VM
+// is running, the same way hvi does. The guest itself runs in Apple's
+// com.apple.Virtualization.VirtualMachine XPC helper, which Apple sandboxes;
+// this profile covers the runner, which holds the gateway fd, the agent
+// listener and the console and answers hull's signals.
+//
+// Everything the runner needs from the host is acquired before entry and held
+// as a descriptor afterwards: the VM and its XPC connection, the gateway
+// datagram socket, the agent listener, stdio. Seatbelt polices acquiring
+// resources, not I/O on descriptors already held, so the profile names none
+// of them.
+//
+// What still runs after entry, and the rule each one needs:
+//
+// - checkpoint (SIGUSR1) writes vm.vzstate, the manifest and the disk clones
+//   into the state directory: read and write under that one subtree, and read
+//   of each writable disk it clones. The clones are made with clonefile(2) in
+//   process, so nothing is exec'd.
+// - restoring the user's terminal on exit is a write ioctl on an inherited
+//   tty, the same exception hvi makes. Opening a tty stays denied.
+//
+// sandbox_init(3) is deprecated since 10.8 and still what sandbox-exec(1),
+// Chrome and hvi use. The profile has to be re-proven per macOS release.
+
+@_silgen_name("sandbox_init")
+private func c_sandbox_init(
+    _ profile: UnsafePointer<CChar>,
+    _ flags: UInt64,
+    _ errorbuf: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>
+) -> Int32
+
+@_silgen_name("sandbox_free_error")
+private func c_sandbox_free_error(_ errorbuf: UnsafeMutablePointer<CChar>?)
+
+let seatbeltBaseProfile = """
+(version 1)
+;; vz-runner confinement; see vz-runner/Sources/Seatbelt.swift for each rule.
+(deny default)
+
+;; Restoring the user's terminal on exit. Opening a tty stays denied, so this
+;; only applies to a descriptor already inherited.
+(allow file-ioctl (regex #"^/dev/tty"))
+
+;; saveMachineStateTo re-validates the configuration, which asks whether the
+;; hardware supports virtualization and reads the machine's CPU and memory
+;; limits. Denied, the framework aborts while building its own error (macOS
+;; 27.0.1), so a checkpoint would kill the runner. Bisected on an M5 Pro: both
+;; are needed, nothing else under kern. is.
+(allow sysctl-read (sysctl-name "kern.hv_support") (sysctl-name-prefix "hw."))
+"""
+
+enum SeatbeltError: Error, CustomStringConvertible {
+    case badPath(String)
+    case unresolved(String, Int32)
+    case refused(String)
+
+    var description: String {
+        switch self {
+        case .badPath(let p):
+            return "path \(p.debugDescription) cannot be named in a Seatbelt profile"
+        case .unresolved(let p, let e):
+            return "resolve \(p): \(String(cString: strerror(e)))"
+        case .refused(let msg):
+            return "sandbox_init refused the profile: \(msg)"
+        }
+    }
+}
+
+// sbplString quotes a path as an SBPL string literal. A control character
+// would end the rule early or hide a second one, so it is refused instead of
+// escaped.
+func sbplString(_ path: String) throws -> String {
+    var out = "\""
+    for scalar in path.unicodeScalars {
+        if scalar.value < 0x20 || scalar.value == 0x7f {
+            throw SeatbeltError.badPath(path)
+        }
+        if scalar == "\\" || scalar == "\"" { out.append("\\") }
+        out.unicodeScalars.append(scalar)
+    }
+    out.append("\"")
+    return out
+}
+
+// canonicalPath resolves a path the way the kernel matches it: symlinks
+// followed, and /var spelled /private/var. Foundation's
+// resolvingSymlinksInPath strips /private, so realpath(3) it is.
+func canonicalPath(_ path: String) throws -> String {
+    guard let resolved = realpath(path, nil) else {
+        throw SeatbeltError.unresolved(path, errno)
+    }
+    defer { free(resolved) }
+    return String(cString: resolved)
+}
+
+// seatbeltProfile is the profile for this run: the base, plus the state
+// directory and the disks a checkpoint clones.
+func seatbeltProfile(stateDir: String, clonedDisks: [String]) throws -> String {
+    var profile = seatbeltBaseProfile
+    if !stateDir.isEmpty {
+        let dir = try sbplString(canonicalPath(stateDir))
+        profile += "\n;; Checkpoint: vm.vzstate, the manifest, the error marker and the disk clones.\n"
+        profile += "(allow file-read* file-write* (subpath \(dir)))\n"
+        for disk in clonedDisks {
+            profile += "(allow file-read* (literal \(try sbplString(canonicalPath(disk)))))\n"
+        }
+    }
+    return profile
+}
+
+// enterSeatbelt installs profile on the calling process. Irreversible, and
+// inherited by every thread, including ones started afterwards.
+func enterSeatbelt(_ profile: String) throws {
+    var err: UnsafeMutablePointer<CChar>?
+    let rc = profile.withCString { c_sandbox_init($0, 0, &err) }
+    if rc != 0 {
+        let msg = err.map { String(cString: $0) } ?? "error \(rc)"
+        c_sandbox_free_error(err)
+        throw SeatbeltError.refused(msg)
+    }
+}
+
+// seatbeltSelftest enters the production profile and probes it: what a
+// checkpoint needs must still work, and what a compromised runner would reach
+// for must be refused. It exits 0 only when every probe comes out as
+// expected, so CI can re-prove the profile on each macOS release, the way
+// `hvi sandbox-selftest` does.
+func seatbeltSelftest() -> Never {
+    let base = ((try? canonicalPath(NSTemporaryDirectory())) ?? NSTemporaryDirectory()) + "/vz-runner-selftest-\(getpid())"
+    let stateDir = base + "/state"
+    let disk = base + "/disk.img"
+    let outside = base + "/outside"
+    do {
+        try FileManager.default.createDirectory(atPath: stateDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(atPath: outside, withIntermediateDirectories: true)
+        try Data(repeating: 0, count: 4096).write(to: URL(fileURLWithPath: disk))
+        try enterSeatbelt(seatbeltProfile(stateDir: stateDir, clonedDisks: [disk]))
+    } catch {
+        print("selftest: setup: \(error)", to: &standardError)
+        exit(2)
+    }
+    var failed = 0
+    func probe(_ name: String, expectAllowed: Bool, _ op: () -> Bool) {
+        let ok = op()
+        let pass = ok == expectAllowed
+        if !pass { failed += 1 }
+        print("selftest: \(pass ? "ok  " : "FAIL") \(name): \(ok ? "allowed" : "denied")"
+              + " (want \(expectAllowed ? "allowed" : "denied"))")
+    }
+    probe("write in the state dir", expectAllowed: true) {
+        FileManager.default.createFile(atPath: stateDir + "/manifest.json", contents: Data("{}".utf8))
+    }
+    probe("clone a disk into the state dir", expectAllowed: true) {
+        cloneFile(disk, stateDir + "/disk0.img") == 0
+    }
+    probe("read sysctl kern.hv_support", expectAllowed: true) {
+        var v: Int32 = 0
+        var n = MemoryLayout<Int32>.size
+        return sysctlbyname("kern.hv_support", &v, &n, nil, 0) == 0
+    }
+    probe("read sysctl hw.memsize", expectAllowed: true) {
+        var v: UInt64 = 0
+        var n = MemoryLayout<UInt64>.size
+        return sysctlbyname("hw.memsize", &v, &n, nil, 0) == 0
+    }
+    probe("read sysctl kern.hostname", expectAllowed: false) {
+        var buf = [CChar](repeating: 0, count: 256)
+        var n = buf.count
+        return sysctlbyname("kern.hostname", &buf, &n, nil, 0) == 0
+    }
+    probe("write outside the state dir", expectAllowed: false) {
+        FileManager.default.createFile(atPath: outside + "/x", contents: Data("x".utf8))
+    }
+    probe("read /etc/hosts", expectAllowed: false) {
+        let fd = open("/etc/hosts", O_RDONLY)
+        if fd >= 0 { close(fd) }
+        return fd >= 0
+    }
+    probe("read the home directory", expectAllowed: false) {
+        (try? FileManager.default.contentsOfDirectory(atPath: NSHomeDirectory())) != nil
+    }
+    probe("exec /usr/bin/true", expectAllowed: false) {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+        do { try p.run(); p.waitUntilExit(); return p.terminationStatus == 0 } catch { return false }
+    }
+    probe("connect to 1.1.1.1:53 over TCP", expectAllowed: false) {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        var addr = sockaddr_in()
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = in_port_t(53).bigEndian
+        addr.sin_addr.s_addr = inet_addr("1.1.1.1")
+        let rc = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        return rc == 0 || errno == EINPROGRESS || errno == ECONNREFUSED || errno == ETIMEDOUT
+    }
+    probe("bind a new unix socket", expectAllowed: false) {
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        let path = stateDir + "/s"
+        _ = withUnsafeMutablePointer(to: &addr.sun_path) {
+            $0.withMemoryRebound(to: CChar.self, capacity: 104) { strncpy($0, path, 103) }
+        }
+        let rc = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        return rc == 0
+    }
+    print("selftest: \(failed == 0 ? "PASS" : "FAIL (\(failed))")")
+    exit(failed == 0 ? 0 : 1)
+}
+
+// cloneFile makes dst an APFS copy-on-write clone of src, replacing any dst.
+// It is cp -c without the exec, so a confined runner can still checkpoint.
+// Returns 0 or the errno.
+func cloneFile(_ src: String, _ dst: String) -> Int32 {
+    unlink(dst)
+    return clonefile(src, dst, 0) == 0 ? 0 : errno
+}
+
 // MARK: - Command Line Arguments
 
 struct SharedDir {
@@ -69,9 +301,11 @@ struct VMConfig {
     var agentSockPath: String = ""
     var macAddress: String = ""
     var netFD: Int32 = -1
-    // Attach no network device at all. Absence of --net-fd cannot mean this:
-    // it already means "use Apple NAT", so a guest asked for no network got
-    // the internet. The request has to be said out loud.
+    // Attach no network device at all. The guest's network is either hull's
+    // gateway (--net-fd) or nothing (--no-net), and one of them has to be said
+    // out loud: there is no Apple NAT fallback, so a run that names neither
+    // is refused rather than handed a route to the internet that bypasses the
+    // gateway's egress policy.
     var noNet = false
     var stopGraceSeconds: Int = 10
     var sharedDirs: [SharedDir] = []
@@ -82,6 +316,13 @@ struct VMConfig {
     var gui = false                 // show the guest display in a native macOS window
     var guiTitle = "urunc"          // window title in --gui mode
     var rosetta = false             // share the Rosetta translator so the arm64 guest kernel can run amd64 userspace
+    var sandboxID = ""              // the hull instance this VM serves; named in the log, as hvi's --sandbox-id
+    var noSandbox = false           // skip the Seatbelt profile; for debugging the profile only
+    // realPaths maps the rootfs and each writable --disk to its canonical
+    // path. A checkpoint clones them after the runner is confined, and
+    // Seatbelt refuses the walk through a symlink such as /var, so the clone
+    // reads the resolved path. Filled by parse().
+    var realPaths: [String: String] = [:]
 
     static func parse(_ args: [String]) -> VMConfig? {
         var config = VMConfig()
@@ -167,6 +408,11 @@ struct VMConfig {
                 if i < args.count { config.guiTitle = args[i] }
             case "--rosetta":
                 config.rosetta = true
+            case "--sandbox-id":
+                i += 1
+                if i < args.count { config.sandboxID = args[i] }
+            case "--no-sandbox":
+                config.noSandbox = true
             case "--share", "--share-ro":
                 // Format: --share <path> <tag>, or --share-ro for a share the
                 // guest must not be able to write to. Path and tag are separate
@@ -192,6 +438,34 @@ struct VMConfig {
             return nil
         }
 
+        if config.noNet && config.netFD >= 0 {
+            print("VZRunner: --no-net and --net-fd both name the guest's network; pass one", to: &standardError)
+            return nil
+        }
+        if !config.noNet && config.netFD < 0 {
+            print("VZRunner: no network named: pass --net-fd <n> (hull's gateway) or --no-net. "
+                  + "There is no Apple NAT fallback; it would bypass the gateway's egress policy",
+                  to: &standardError)
+            return nil
+        }
+
+        // The state directory is written after the runner confines itself,
+        // under a rule naming its canonical path, so it is used by that path
+        // from here on. Nothing outside the runner sees the spelling: the
+        // manifest names files relative to it.
+        if !config.stateDir.isEmpty {
+            do {
+                try FileManager.default.createDirectory(atPath: config.stateDir, withIntermediateDirectories: true)
+                config.stateDir = try canonicalPath(config.stateDir)
+            } catch {
+                print("VZRunner: --state-dir \(config.stateDir): \(error)", to: &standardError)
+                return nil
+            }
+        }
+        for path in [config.rootfsPath] + config.disks.filter({ !$0.readOnly }).map({ $0.path }) where !path.isEmpty {
+            if let real = try? canonicalPath(path) { config.realPaths[path] = real }
+        }
+
         if config.restore && config.stateDir.isEmpty {
             print("VZRunner: --restore requires --state-dir", to: &standardError)
             return nil
@@ -210,6 +484,7 @@ struct VMConfig {
     // The checkpoint clone of the writable --disk with serial disk<n>.
     // Read-only disks are never cloned: nothing can have changed them.
     func diskCloneName(_ n: Int) -> String { "disk\(n).img" }
+    func realPath(_ p: String) -> String { realPaths[p] ?? p }
     func diskClonePath(_ n: Int) -> String { stateDir + "/" + diskCloneName(n) }
     var manifestPath: String { stateDir + "/latest.json" }
     var errorPath: String { stateDir + "/error" }
@@ -673,6 +948,10 @@ class VZManager: NSObject, VZVirtualMachineDelegate {
     var vm: VZVirtualMachine?
     var isShuttingDown = false
     var isCheckpointing = false
+    // The checkpoint manifest's timestamp formatter. ICU loads its data on
+    // first use, and after confinement /usr/share/icu cannot be opened, so it
+    // is made and used once before the runner confines itself.
+    let timestampFormatter = ISO8601DateFormatter()
     var window: NSWindow?  // retained in --gui mode so the window outlives run()
     // Console filtering state: the pipe the guest's serial output is written
     // into, and the sanitizer draining it. Both are retained here because the
@@ -926,12 +1205,13 @@ class VZManager: NSObject, VZVirtualMachineDelegate {
         vmConfig.directorySharingDevices = dirSharingDevices
 
         // Network (NAT)
-        // Single NIC. Default: Apple NAT. With --net-fd, the guest's only
-        // interface is instead backed by an inherited datagram socket
-        // (VZFileHandleNetworkDeviceAttachment) connected to a user-mode
-        // gateway — Apple's NAT isolates guests from each other, and this
-        // keeps guest-visible topology identical to urunc on Linux (one
-        // kernel-configured interface).
+        // Single NIC, backed by an inherited datagram socket
+        // (VZFileHandleNetworkDeviceAttachment) connected to hull's user-mode
+        // gateway, which applies the egress policy and keeps guest-visible
+        // topology identical to urunc on Linux (one kernel-configured
+        // interface). Apple NAT is never attached: it would give the guest a
+        // route to the internet the gateway never sees. parse() refuses a run
+        // that names neither --net-fd nor --no-net.
         //
         // With --no-net there is no NIC in the configuration at all, which is
         // the only honest way to serve `hull run --net none` here: an attached
@@ -945,14 +1225,10 @@ class VZManager: NSObject, VZVirtualMachineDelegate {
             print("VZRunner: no network device attached (--no-net)", to: &standardError)
         } else {
             let netConfig = VZVirtioNetworkDeviceConfiguration()
-            if config.netFD >= 0 {
-                netConfig.attachment = VZFileHandleNetworkDeviceAttachment(
-                    fileHandle: FileHandle(fileDescriptor: config.netFD)
-                )
-                print("VZRunner: NIC backed by gateway fd \(config.netFD)", to: &standardError)
-            } else {
-                netConfig.attachment = VZNATNetworkDeviceAttachment()
-            }
+            netConfig.attachment = VZFileHandleNetworkDeviceAttachment(
+                fileHandle: FileHandle(fileDescriptor: config.netFD)
+            )
+            print("VZRunner: NIC backed by gateway fd \(config.netFD)", to: &standardError)
             if !config.macAddress.isEmpty {
                 guard let mac = VZMACAddress(string: config.macAddress) else {
                     print("VZRunner: invalid --mac '\(config.macAddress)'", to: &standardError)
@@ -1078,13 +1354,12 @@ class VZManager: NSObject, VZVirtualMachineDelegate {
                     self.failCheckpoint("state save failed: \(saveError)")
                 } else if !self.config.rootfsPath.isEmpty {
                     // Clone the paused disk next to the machine state so the
-                    // pair is consistent; cp -c is an APFS clonefile (CoW).
-                    try? FileManager.default.removeItem(atPath: self.config.diskStatePath)
-                    let status = (try? runShellQuietly("/bin/cp",
-                        ["-c", self.config.rootfsPath, self.config.diskStatePath])) ?? 1
+                    // pair is consistent: an APFS clonefile (CoW), in process,
+                    // so a confined runner needs no exec.
+                    let status = cloneFile(self.config.realPath(self.config.rootfsPath), self.config.diskStatePath)
                     diskCloned = status == 0
                     if !diskCloned {
-                        print("VZRunner: checkpoint: disk clone failed (cp -c exit \(status))", to: &standardError)
+                        print("VZRunner: checkpoint: disk clone failed: \(String(cString: strerror(status)))", to: &standardError)
                     }
                 }
                 // The --disk* devices: writable ones are cloned beside the
@@ -1103,12 +1378,11 @@ class VZManager: NSObject, VZVirtualMachineDelegate {
                         ]
                         if !disk.readOnly {
                             let clonePath = self.config.diskClonePath(n)
-                            try? FileManager.default.removeItem(atPath: clonePath)
-                            let status = (try? runShellQuietly("/bin/cp", ["-c", disk.path, clonePath])) ?? 1
+                            let status = cloneFile(self.config.realPath(disk.path), clonePath)
                             if status == 0 {
                                 entry["image"] = self.config.diskCloneName(n)
                             } else {
-                                print("VZRunner: checkpoint: disk\(n) clone failed (cp -c exit \(status))", to: &standardError)
+                                print("VZRunner: checkpoint: disk\(n) clone failed: \(String(cString: strerror(status)))", to: &standardError)
                             }
                         }
                         diskEntries.append(entry)
@@ -1119,7 +1393,7 @@ class VZManager: NSObject, VZVirtualMachineDelegate {
                     var manifest: [String: Any] = [
                         "stateFile": "vm.vzstate",
                         "diskImage": diskCloned ? "rootfs.img" : "",
-                        "savedAt": ISO8601DateFormatter().string(from: started),
+                        "savedAt": self.timestampFormatter.string(from: started),
                         "durationMs": elapsedMs,
                     ]
                     // Absent without --disk*, so a single-rootfs manifest is
@@ -1224,6 +1498,9 @@ class VZManager: NSObject, VZVirtualMachineDelegate {
             let vm = try createVM()
 
             let bootMode = config.useDirectBoot ? "direct" : "EFI"
+            if !config.sandboxID.isEmpty {
+                print("VZRunner: sandbox \(config.sandboxID)", to: &standardError)
+            }
             print("VZRunner: Starting VM (\(bootMode) boot)", to: &standardError)
             print("  Kernel: \(config.kernelPath)", to: &standardError)
             if !config.initrdPath.isEmpty { print("  Initrd: \(config.initrdPath)", to: &standardError) }
@@ -1260,6 +1537,7 @@ class VZManager: NSObject, VZVirtualMachineDelegate {
                             if !self.config.agentSockPath.isEmpty {
                                 self.startAgentBridge(vm: vm, path: self.config.agentSockPath)
                             }
+                            self.confine(vm: vm)
                         }
                     }
                 }
@@ -1276,12 +1554,46 @@ class VZManager: NSObject, VZVirtualMachineDelegate {
                         if !self.config.agentSockPath.isEmpty {
                             self.startAgentBridge(vm: vm, path: self.config.agentSockPath)
                         }
+                        self.confine(vm: vm)
                     }
                 }
             }
         } catch {
             print("VZRunner: Error: \(error)", to: &standardError)
             exit(1)
+        }
+    }
+
+    // confine enters the Seatbelt profile once the VM runs and the agent
+    // listener is bound, the last host resources the runner acquires. It fails
+    // closed: a profile that does not install is one nobody tested, and
+    // carrying on would leave the runner with its full authority, so the VM
+    // is stopped instead.
+    //
+    // --gui is left unconfined: AppKit reaches the window server and a set of
+    // Mach services for as long as the window is up, which a deny-default
+    // profile would have to grant wholesale.
+    func confine(vm: VZVirtualMachine) {
+        if config.noSandbox {
+            print("VZRunner: seatbelt: off (--no-sandbox)", to: &standardError)
+            fflush(stderr)
+            return
+        }
+        if config.gui {
+            print("VZRunner: seatbelt: off (--gui needs the window server)", to: &standardError)
+            fflush(stderr)
+            return
+        }
+        let cloned = Array(config.realPaths.values)
+        _ = timestampFormatter.string(from: Date())
+        do {
+            try enterSeatbelt(seatbeltProfile(stateDir: config.stateDir, clonedDisks: cloned))
+            print("VZRunner: seatbelt: on (deny default)", to: &standardError)
+            fflush(stderr)
+        } catch {
+            print("VZRunner: seatbelt: \(error); stopping the VM", to: &standardError)
+            fflush(stderr)
+            vm.stop { _ in exit(1) }
         }
     }
 
@@ -1508,6 +1820,9 @@ struct VzRunner {
         // be exercised from a shell without booting a VM. The runner is an
         // executable target with top-level code, which SwiftPM cannot host in
         // a test target; this is the seam that keeps the policy testable.
+        if args.count > 1 && args[1] == "--sandbox-selftest" {
+            seatbeltSelftest()
+        }
         if args.count > 1 && args[1] == "--filter-selftest" {
             var sanitizer = TerminalSanitizer()
             while let chunk = try? FileHandle.standardInput.read(upToCount: 65536), !chunk.isEmpty {
@@ -1517,7 +1832,7 @@ struct VzRunner {
         }
 
         guard let config = VMConfig.parse(args) else {
-            print("Usage: vz-runner --kernel <path> [--initrd <path>] [--rootfs <path>] [--disk <path>]... [--disk-ro <path>]... [--cmdline <string>] [--mem MB] [--cpus N] [--efi] [--share <path> <tag>] [--mac <address>] [--net-fd <n>] [--stop-grace <s>] [--qmp socket] [--state-dir <dir>] [--restore] [--gui] [--gui-title <str>] [--rosetta]", to: &standardError)
+            print("Usage: vz-runner --kernel <path> [--initrd <path>] [--rootfs <path>] [--disk <path>]... [--disk-ro <path>]... [--cmdline <string>] [--mem MB] [--cpus N] [--efi] [--share <path> <tag>] [--mac <address>] [--net-fd <n>] [--stop-grace <s>] [--qmp socket] [--state-dir <dir>] [--restore] [--gui] [--gui-title <str>] [--rosetta] [--sandbox-id <id>] [--no-sandbox]; one of --net-fd or --no-net is required", to: &standardError)
             exit(1)
         }
 

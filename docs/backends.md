@@ -30,7 +30,7 @@ Start with `vz`. Move to another backend only for a reason on this list.
 
 | Choose | When |
 |---|---|
-| `vz` | the default. You want NAT with no setup, a GUI window, Rosetta, or checkpoint and restore |
+| `vz` | the default. You want a GUI window, Rosetta, or checkpoint and restore |
 | `hvi` | you want a persistent writable root without a disk image, correct Linux file modes over a share, or the same device model hull's guests get on Linux |
 | `qemu` | you need a device or a machine option only QEMU has |
 
@@ -47,12 +47,13 @@ Start with `vz`. Move to another backend only for a reason on this list.
 | Rootfs: block | ext4 image | ext4 image | ext4 image |
 | Boots a plain image carrying no kernel | yes | yes | **no** |
 | Read-only `--shared-dir` | yes | yes | **refused** |
-| `--net shared` | Apple NAT, no extra privilege | **refused**, see below | vmnet, needs root or a signed QEMU |
+| `--net shared` | **refused** without `--gateway-sock`, see below | **refused** without `--gateway-sock`, see below | vmnet, needs root or a signed QEMU |
 | `--gateway-sock` | yes | yes | yes |
 | `exec` | yes | yes | yes |
 | Checkpoint and restore | yes, with a block rootfs | **no** | **no** |
 | `--gui`, `--gui-title` | yes | no | no |
 | `--rosetta` | yes | no | no |
+| VMM confinement | `(deny default)` Seatbelt profile, except `--gui` runs | `(deny default)` Seatbelt profile | none from hull |
 
 Read the gaps as gaps. Three backends existing does not make them
 interchangeable, and hull does not emulate a missing feature on a backend that
@@ -62,8 +63,10 @@ lacks it.
 
 `vz-runner` is a Swift program that uses Apple's Virtualization.framework
 (`VZVirtualMachine`). It does not call Hypervisor.framework itself.
-Virtualization.framework supplies the device model, the NAT attachment and the
-save and restore calls checkpointing is built on.
+Virtualization.framework supplies the device model and the save and restore
+calls checkpointing is built on. The guest itself runs in Apple's
+`com.apple.Virtualization.VirtualMachine` XPC helper, which Apple sandboxes;
+`vz-runner` is the process that drives it.
 
 **Host requirements.** `vz-runner` declares a macOS 14 deployment target and
 needs Swift tools 5.9 to build. Nothing in the Go or Swift source gates the
@@ -75,14 +78,63 @@ macOS 26 is what CI runs.
 release workflow signs with it and then asserts the entitlement is present on
 the shipped binary. `Entitlements.plist` also grants
 `com.apple.vm.networking`, which the current runner source never exercises:
-there is no bridged-network path in it, and Apple NAT needs nothing beyond the
-virtualization entitlement.
+there is no bridged-network path in it, and the gateway needs nothing beyond
+the virtualization entitlement.
 
-**Networking.** `--net shared` gives Apple NAT through
-`VZNATNetworkDeviceAttachment`. The guest gets a DHCP lease on the
-`192.168.64.0/24` subnet with `192.168.64.1` as the gateway, and the init
-wrapper copies the DNS server out of `/proc/net/pnp` into `/etc/resolv.conf`.
+**Networking. Only through the gateway.** `vz-runner` no longer attaches
+Apple NAT. NAT gave the guest a route to the internet that the gateway's egress
+policy never sees. The runner now requires either `--net-fd <n>`, the gateway
+datagram socket hull passes, or `--no-net`, and refuses a run that names
+neither. hull refuses `hull run --hypervisor vz --net shared` without
+`--gateway-sock`, as it does on `hvi`:
+
+```
+--net shared cannot work on the vz hypervisor without the network gateway: vz guests are networked only through the gateway, which applies the egress policy; Apple NAT would bypass it.
+```
+
+The default `--net` is `none`. `hull compose` starts a gateway per project, so
+compose is unaffected. To network a single run:
+
+```bash
+hull run --hypervisor vz --net shared \
+  --gateway-sock /path/to/gateway.sock --gateway-cidr 10.87.0.10/24 IMAGE
+```
+
 No extra entitlement and no root.
+
+**Confinement.** `vz-runner` confines itself with a `(deny default)` Seatbelt
+profile, as `hvi` does. It enters the profile after the VM has started, or
+been restored and resumed, and the agent socket is bound. Everything it needs
+from the host after that is a descriptor it already holds. Beyond
+`(deny default)` the profile allows four things:
+
+- an ioctl on the inherited tty, to restore the terminal on exit, the same
+  exception `hvi` makes
+- `sysctl-read` of `kern.hv_support` and `hw.*`. A machine state save
+  re-validates the configuration, and without them Virtualization.framework
+  aborts during a checkpoint on macOS 27.0.1
+- read and write under the checkpoint state directory
+- read of each writable disk a checkpoint clones. The clones are made with
+  `clonefile(2)` in process, so nothing is exec'd
+
+If the profile does not install, `vz-runner` stops the VM rather than carry on
+unconfined.
+
+Measured on an M5 Pro with macOS 27.0.1 and SIP on: a `vz` guest on the
+gateway at `10.87.0.10/24` fetched `http://example.com`, and a checkpoint taken
+under the profile restored to the pre-checkpoint state.
+
+Two runs are not confined: `--gui`, because AppKit needs the window server,
+and `--no-sandbox`, which is for debugging only. `vz-runner --sandbox-selftest`
+enters the profile and probes it, and exits 0 only if every probe comes out as
+expected: a write in the state directory, a disk clone, and reads of
+`kern.hv_support` and `hw.memsize` allowed; `kern.hostname`, writes outside the
+state directory, `/etc/hosts`, the home directory, exec, outbound TCP and
+binding a new Unix socket denied.
+
+hull passes `--sandbox-id <instance name>` to `vz-runner`, as it does to `hvi`.
+`vz-runner` logs it as `VZRunner: sandbox <id>` and it stays on the runner's
+argv. `vz-runner` has no ledger, so that is the only place it appears.
 
 **Rosetta.** `--rosetta` runs an amd64 **userspace** under Apple's translator.
 The guest kernel stays arm64. There is no x86 kernel here. `vz-runner` exposes

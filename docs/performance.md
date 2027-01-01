@@ -28,7 +28,9 @@ supports a claim about its throughput, its storage behavior or its boot time.
 
 These are the backend-native network paths, not the user-mode gateway. The
 gateway moves every packet through a userspace netstack, so its numbers are
-different and are not recorded here.
+different and are not recorded here. The `vz` column was measured on Apple
+NAT, which `vz-runner` no longer attaches, so current hull cannot reproduce it:
+a `vz` guest is now networked only through the gateway.
 
 ## Storage, ext4 block device
 
@@ -89,10 +91,11 @@ Two conclusions survive the limits above, both narrow:
 2. On this host, `vz` reached init sooner than `qemu` with HVF, and completed a
    DHCP lease sooner.
 
-That is a reason to prefer `vz` when you need throughput on the native network
-path, which is one of several reasons `vz` is hull's default choice. It is not
-a general statement that `vz` is the fastest backend for every workload, and it
-says nothing at all about `hvi`. Pick a backend from the capability table in
+The first no longer applies to current hull: the `vz` native path was Apple
+NAT, which `vz-runner` no longer attaches. The second still describes `vz`'s
+boot, but its DHCP half was measured on Apple NAT too. Neither is a general
+statement that `vz` is the fastest backend for every workload, and neither
+says anything at all about `hvi`. Pick a backend from the capability table in
 [backends.md](backends.md) first, because a missing feature matters more than a
 throughput ratio.
 

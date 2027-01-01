@@ -230,7 +230,7 @@ func runInstance(ctx context.Context, cmd *cli.Command) error {
 	// other is a poor trade when the answer is already in hand.
 	if hypervisorOverride != "" {
 		named := hypervisors.VmmType(normalizeVmmName(hypervisorOverride))
-		if err := checkHviNetworking(named, netMode, gatewaySock); err != nil {
+		if err := checkGatewayNetworking(named, netMode, gatewaySock); err != nil {
 			return err
 		}
 		if err := checkMaxOpenFiles(named, maxOpenFiles); err != nil {
@@ -536,7 +536,7 @@ func runInstance(ctx context.Context, cmd *cli.Command) error {
 		return fmt.Errorf("--rosetta is only supported with the Vz hypervisor (got %q)", vmmName)
 	}
 
-	if err := checkHviNetworking(vmmType, netMode, gatewaySock); err != nil {
+	if err := checkGatewayNetworking(vmmType, netMode, gatewaySock); err != nil {
 		return err
 	}
 	if err := checkMaxOpenFiles(vmmType, maxOpenFiles); err != nil {
@@ -1993,7 +1993,7 @@ func restoreClonedHardlinks(source, destination string) error {
 //
 // There is no hvi case. hvi's built-in stack answers DNS at 10.0.2.3, but its
 // resolver cannot reach anything from inside the VMM's sandbox, and
-// checkHviNetworking refuses every hvi run that would have used it.
+// checkGatewayNetworking refuses every hvi run that would have used it.
 func containerBootResolver(gatewayCIDR string) (string, error) {
 	if gatewayCIDR == "" {
 		return "", nil
@@ -2005,15 +2005,13 @@ func containerBootResolver(gatewayCIDR string) (string, error) {
 // vzNetArgs returns the vz-runner flags that carry `--net none` to the backend.
 //
 // The other backends take "no network" by omission: QEMU and HVI are given no
-// netdev and so have none. vz-runner cannot work that way, because its default
-// when no --net-fd is passed is Apple's NAT -- a working route to the internet.
-// Leaving netParams.TapDev empty therefore said nothing to it at all, and a
-// sandbox asked to run with no network ran with full outbound connectivity and
-// no message anywhere saying so. An agent isolated by `--net none` was not
-// isolated, which is the sort of gap that is only found afterwards.
+// netdev and so have none. vz-runner used to read an absent --net-fd as Apple
+// NAT, a working route to the internet, so a sandbox asked to run with no
+// network ran with full outbound connectivity and no message saying so.
 //
-// So the request is stated positively and the runner acts on it, rather than
-// being inferred from an absence that also means "use the default".
+// So the request is stated positively. vz-runner now refuses a run that names
+// neither --no-net nor --net-fd (hull's gateway, appended where the gateway is
+// joined), and checkGatewayNetworking refuses `--net shared` without one.
 func vzNetArgs(netMode string) []string {
 	if netMode == "none" {
 		return []string{"--no-net"}
@@ -2035,27 +2033,39 @@ func normalizeVmmName(name string) string {
 	return name
 }
 
-// checkHviNetworking refuses a net mode the hvi backend cannot honor.
+// checkGatewayNetworking refuses a net mode that would put an hvi or vz guest
+// on a network other than hull's gateway.
 //
-// `--net shared` promises egress, and on hvi there is none without the gateway:
-// the built-in stack forwards no traffic, and the VMM's sandbox denies it the
-// syscalls it would need to. docs/networking.md has the detail.
+// On hvi, `--net shared` without the gateway has no egress at all: the
+// built-in stack forwards no traffic, and the VMM's sandbox denies it the
+// syscalls it would need to. On vz the runner would have attached Apple NAT,
+// a route to the internet that the gateway's egress policy never sees, so
+// vz-runner no longer offers it and hull refuses the run before it gets
+// there. docs/networking.md has the detail.
 //
-// A gateway socket exempts the run. That is the supported way to network an
-// hvi guest, it works because the socket is connected before hvi confines
-// itself, and `hull compose` depends on it.
-func checkHviNetworking(vmm hypervisors.VmmType, netMode, gatewaySock string) error {
-	if vmm != hypervisors.HviVmm || netMode == "none" || gatewaySock != "" {
+// A gateway socket exempts the run. That is the supported way to network
+// either guest, and `hull compose` depends on it.
+func checkGatewayNetworking(vmm hypervisors.VmmType, netMode, gatewaySock string) error {
+	if netMode == "none" || gatewaySock != "" {
 		return nil
 	}
-	return fmt.Errorf("--net %s cannot work on the hvi hypervisor without the network gateway: "+
-		"hvi's built-in stack forwards no traffic, so the guest would take an address and "+
-		"reach nothing. Start a gateway and join it:\n"+
+	var why string
+	switch vmm {
+	case hypervisors.HviVmm:
+		why = "hvi's built-in stack forwards no traffic, so the guest would take an address and reach nothing"
+	case hypervisors.VzVmm:
+		why = "vz guests are networked only through the gateway, which applies the egress policy; " +
+			"Apple NAT would bypass it"
+	default:
+		return nil
+	}
+	return fmt.Errorf("--net %s cannot work on the %s hypervisor without the network gateway: %s. "+
+		"Start a gateway and join it:\n"+
 		"    hull network-gateway --socket /tmp/gw.sock &\n"+
-		"    hull run --hypervisor hvi --net shared --gateway-sock /tmp/gw.sock "+
+		"    hull run --hypervisor %s --net shared --gateway-sock /tmp/gw.sock "+
 		"--gateway-cidr 10.87.0.10/24 ...\n"+
 		"`hull compose` starts one per project. Use --net none for a guest that needs no network",
-		netMode)
+		netMode, vmm, why, vmm)
 }
 
 // verifyContainerBootAssets checks the kernel and initrd this run is about to

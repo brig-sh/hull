@@ -71,15 +71,17 @@ The image entrypoint is kept when that entrypoint is `urunit`.
 ## A long-running instance
 
 ```bash
-ID=$(hull run -d --hypervisor vz --net shared ubuntu:latest sleep 600)
+ID=$(hull run -d --hypervisor vz ubuntu:latest sleep 600)
 echo "$ID"
 ```
 
 `-d` detaches and prints the instance id. Use it for anything you want to
 inspect or exec into.
 
-`--net shared` gives the guest NAT on `vz`. On `hvi` it is refused without
-`--gateway-sock`. Read [networking.md](networking.md) before you run a server.
+That instance has no network, which is the default. On `vz` and `hvi`,
+`--net shared` is refused without `--gateway-sock`: those guests are networked
+only through the gateway. Read [networking.md](networking.md) before you run a
+server.
 
 ### Look at it
 
@@ -137,9 +139,10 @@ needs readiness, poll for it:
 until hull exec "$ID" /bin/true 2>/dev/null; do sleep 0.2; done
 ```
 
-With `--detach` and NAT networking, `--wait-ip` makes hull wait for the DHCP
-lease and record the address before returning. That is an address, not
-readiness either.
+With `--detach`, `--wait-ip` makes hull wait before returning. On `qemu`'s
+vmnet NAT it waits for the DHCP lease and records the address. On a gateway
+it checks that the guest took the address it was given. That is an address,
+not readiness either.
 
 ## Environment variables
 
