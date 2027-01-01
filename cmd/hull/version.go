@@ -95,7 +95,8 @@ type capabilities struct {
 
 type execCapabilities struct {
 	// TTYSignals is exec -t on a terminal passing SIGHUP and SIGTERM to the
-	// command and exiting with the command's status.
+	// command and exiting with the command's status. Under urunc a SIGTERM
+	// reaches the command as SIGHUP: see execTTYSignals in exec_linux.go.
 	TTYSignals bool `json:"ttySignals"`
 }
 

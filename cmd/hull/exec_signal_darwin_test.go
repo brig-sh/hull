@@ -32,6 +32,7 @@ import (
 
 	"github.com/NOFireAI/urunit/go/agentproto"
 	"github.com/urfave/cli/v3"
+	"golang.org/x/sys/unix"
 
 	"github.com/brig-sh/hull/pkg/store"
 )
@@ -63,16 +64,28 @@ type execSession struct {
 	stderr bytes.Buffer          // read only after done
 }
 
+// execSetup is how a test starts hull exec.
+type execSetup struct {
+	stdin   *os.File
+	tty     bool   // pass -t
+	ctty    bool   // stdin is the controlling terminal of hull's new session
+	ignored string // the signal hull starts with ignored: HUP, INT or none
+	stalled bool   // the agent reads nothing after the open request
+	vmm     int    // the pid recorded as the VMM's, the test's own by default
+}
+
 // startExecSession starts hull exec and returns once its command is open.
-// With ctty, stdin is the controlling terminal of hull's new session.
-func startExecSession(t *testing.T, stdin *os.File, tty, ctty, ignoreHUP bool) *execSession {
+func startExecSession(t *testing.T, setup execSetup) *execSession {
 	t.Helper()
 	s, dir, _ := runCancellationStore(t)
 	if _, err := s.CreateInstance("web"); err != nil {
 		t.Fatal(err)
 	}
+	if setup.vmm == 0 {
+		setup.vmm = os.Getpid()
+	}
 	// hull looks at this pid to see whether the instance is paused.
-	if err := s.SaveInstance(&store.InstanceState{ID: "web", Status: "running", PID: os.Getpid(), Backend: "hvi"}); err != nil {
+	if err := s.SaveInstance(&store.InstanceState{ID: "web", Status: "running", PID: setup.vmm, Backend: "hvi"}); err != nil {
 		t.Fatal(err)
 	}
 	ln, err := net.Listen("unix", s.InstanceAgentSocket("web"))
@@ -87,20 +100,20 @@ func startExecSession(t *testing.T, stdin *os.File, tty, ctty, ignoreHUP bool) *
 	}
 	args := []string{exe, "-test.run=^TestExecSignalHelperProcess$", "--",
 		"hull-exec-signal-helper", "--store-dir", dir, "exec"}
-	if tty {
+	if setup.tty {
 		args = append(args, "-t")
 	}
 	args = append(args, "web", "true")
-	if ignoreHUP {
-		args = append([]string{"/bin/sh", "-c", `trap '' HUP; exec "$0" "$@"`}, args...)
+	if setup.ignored != "" {
+		args = append([]string{"/bin/sh", "-c", "trap '' " + setup.ignored + `; exec "$0" "$@"`}, args...)
 	}
 	x := &execSession{
 		cmd:    exec.Command(args[0], args[1:]...),
 		frames: make(chan agentproto.Frame, 64),
 		done:   make(chan struct{}),
 	}
-	x.cmd.Stdin, x.cmd.Stderr = stdin, &x.stderr
-	x.cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: ctty}
+	x.cmd.Stdin, x.cmd.Stderr = setup.stdin, &x.stderr
+	x.cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: setup.ctty}
 	if err := x.cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -132,6 +145,9 @@ func startExecSession(t *testing.T, stdin *os.File, tty, ctty, ignoreHUP bool) *
 				return
 			}
 			x.frames <- f
+			if setup.stalled {
+				return
+			}
 		}
 	}()
 	x.waitFrame(t, agentproto.TypeOpen)
@@ -209,7 +225,7 @@ func TestExecForwardsSignalsFromATerminal(t *testing.T) {
 			}
 			// Not hull's controlling terminal: that one is revoked when hull
 			// exits, and its mode could not be read back.
-			x := startExecSession(t, slave, true, false, false)
+			x := startExecSession(t, execSetup{stdin: slave, tty: true})
 			waitRaw(t, slave)
 			if err := x.cmd.Process.Signal(sig); err != nil {
 				t.Fatal(err)
@@ -224,6 +240,11 @@ func TestExecForwardsSignalsFromATerminal(t *testing.T) {
 					t.Fatal("hull did not wait for the command")
 				case <-time.After(5 * time.Second):
 				}
+				// Nor does a second signal end hull once the first was sent.
+				if err := x.cmd.Process.Signal(sig); err != nil {
+					t.Fatal(err)
+				}
+				x.waitSignal(t, sig)
 			}
 			x.exitGuest(t, 43)
 			if status, stderr := x.waitExit(t); !status.Exited() || status.ExitStatus() != 43 {
@@ -243,7 +264,7 @@ func TestExecForwardsSignalsFromATerminal(t *testing.T) {
 func TestExecForwardsSignalsWithoutATerminal(t *testing.T) {
 	for _, sig := range []syscall.Signal{syscall.SIGHUP, syscall.SIGTERM, syscall.SIGINT} {
 		t.Run(sig.String(), func(t *testing.T) {
-			x := startExecSession(t, nil, false, false, false)
+			x := startExecSession(t, execSetup{})
 			if err := x.cmd.Process.Signal(sig); err != nil {
 				t.Fatal(err)
 			}
@@ -256,22 +277,196 @@ func TestExecForwardsSignalsWithoutATerminal(t *testing.T) {
 	}
 }
 
-// Under nohup, a SIGHUP neither ends hull nor reaches the command.
-func TestExecKeepsAnInheritedIgnoredSIGHUP(t *testing.T) {
-	_, slave := newPTY(t)
-	x := startExecSession(t, slave, true, true, true)
-	waitRaw(t, slave)
-	for _, sig := range []syscall.Signal{syscall.SIGHUP, syscall.SIGTERM} {
-		if err := x.cmd.Process.Signal(sig); err != nil {
+// A signal that hull was started with ignored, as nohup does with SIGHUP and a
+// shell with the SIGINT of a background job, neither ends hull nor reaches the
+// command.
+func TestExecKeepsAnInheritedIgnoredSignal(t *testing.T) {
+	for name, sig := range map[string]syscall.Signal{"HUP": syscall.SIGHUP, "INT": syscall.SIGINT} {
+		for _, tty := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s,tty=%t", name, tty), func(t *testing.T) {
+				setup := execSetup{ignored: name}
+				if tty {
+					_, slave := newPTY(t)
+					setup.stdin, setup.tty, setup.ctty = slave, true, true
+				}
+				x := startExecSession(t, setup)
+				if tty {
+					waitRaw(t, setup.stdin)
+				}
+				for _, s := range []syscall.Signal{sig, syscall.SIGTERM} {
+					if err := x.cmd.Process.Signal(s); err != nil {
+						t.Fatal(err)
+					}
+					// The two are not ordered when both are pending, so give a
+					// wrongly caught one the time to go first.
+					time.Sleep(200 * time.Millisecond)
+				}
+				x.waitSignal(t, syscall.SIGTERM)
+				x.exitGuest(t, 0)
+				x.waitExit(t)
+			})
+		}
+	}
+}
+
+// fionread is FIONREAD of sys/filio.h, which x/sys does not have for darwin.
+const fionread = 0x4004667f
+
+// waitBlocked waits until hull can write nothing more to an agent that has
+// stopped reading.
+func (x *execSession) waitBlocked(t *testing.T) {
+	t.Helper()
+	raw, err := x.conn.(*net.UnixConn).SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	last, since := -1, time.Now()
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		n := 0
+		if err := raw.Control(func(fd uintptr) { n, err = unix.IoctlGetInt(int(fd), fionread) }); err != nil {
 			t.Fatal(err)
 		}
-		// The two are not ordered when both are pending, so give a wrongly
-		// caught SIGHUP the time to go first.
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n != last {
+			last, since = n, time.Now()
+		}
+		if n >= 4096 && time.Since(since) > 500*time.Millisecond {
+			return
+		}
+	}
+	t.Fatalf("hull's writes never blocked: %d bytes unread", last)
+}
+
+// waitKilledBy checks that hull ended by sig itself, as if uncaught.
+func (x *execSession) waitKilledBy(t *testing.T, sig syscall.Signal) {
+	t.Helper()
+	if status, stderr := x.waitExit(t); !status.Signaled() || status.Signal() != sig {
+		t.Errorf("hull ended with %#x, want death by %s; stderr %q", status, sig, stderr)
+	}
+}
+
+// A signal that cannot be written to the guest, because the guest does not
+// read what stdin filled the connection with, ends hull.
+func TestExecDiesOfASignalItCannotSend(t *testing.T) {
+	for _, sig := range []syscall.Signal{syscall.SIGHUP, syscall.SIGTERM, syscall.SIGINT} {
+		t.Run(sig.String(), func(t *testing.T) {
+			zero, err := os.Open("/dev/zero")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = zero.Close() }()
+			x := startExecSession(t, execSetup{stdin: zero, stalled: true})
+			x.waitBlocked(t)
+			if err := x.cmd.Process.Signal(sig); err != nil {
+				t.Fatal(err)
+			}
+			x.waitKilledBy(t, sig)
+		})
+	}
+}
+
+// Dying of a signal leaves the terminal as it was too.
+func TestExecRestoresTheTerminalWhenASignalEndsIt(t *testing.T) {
+	master, slave := newPTY(t)
+	before, err := getTermios(int(slave.Fd()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	x := startExecSession(t, execSetup{stdin: slave, tty: true, stalled: true})
+	waitRaw(t, slave)
+	go func() {
+		// Type until hull takes no more; the end of the test closes master.
+		for buf := make([]byte, 512); ; {
+			if _, err := master.Write(buf); err != nil {
+				return
+			}
+		}
+	}()
+	x.waitBlocked(t)
+	if err := x.cmd.Process.Signal(syscall.SIGHUP); err != nil {
+		t.Fatal(err)
+	}
+	x.waitKilledBy(t, syscall.SIGHUP)
+	after, err := getTermios(int(slave.Fd()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(before, after) {
+		t.Errorf("terminal not restored:\nbefore %+v\nafter  %+v", before, after)
+	}
+}
+
+// A paused guest reads nothing, though the connection still takes a signal.
+func TestExecDiesOfASignalToAPausedGuest(t *testing.T) {
+	vmm := exec.Command("/bin/sleep", "600")
+	if err := vmm.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = vmm.Process.Kill()
+		_ = vmm.Wait()
+	})
+	x := startExecSession(t, execSetup{vmm: vmm.Process.Pid, stalled: true})
+	if err := vmm.Process.Signal(syscall.SIGSTOP); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if stopped, err := (darwinVMM{}).stopped(vmm.Process.Pid); err == nil && stopped {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the stand-in VMM did not stop")
+		}
+	}
+	if err := x.cmd.Process.Signal(syscall.SIGHUP); err != nil {
+		t.Fatal(err)
+	}
+	x.waitKilledBy(t, syscall.SIGHUP)
+}
+
+// While a signal is unsent, the same one again ends hull at once, and another
+// kind does not. After it was sent, it can come again.
+func TestRelaySignalsEndsOnASecondUnsentSignal(t *testing.T) {
+	sigs := make(chan os.Signal) // unbuffered: a send returns once it is taken
+	sending, release := make(chan syscall.Signal), make(chan struct{})
+	ended := make(chan syscall.Signal, 1)
+	go relaySignals(sigs, time.Hour,
+		func(sig syscall.Signal) error {
+			sending <- sig
+			<-release
+			return nil
+		},
+		func() bool { return false },
+		func(sig syscall.Signal) { ended <- sig })
+
+	for range 2 {
+		sigs <- syscall.SIGHUP
+		if got := <-sending; got != syscall.SIGHUP {
+			t.Fatalf("sent %s, want SIGHUP", got)
+		}
+		release <- struct{}{}
+		// The relay learns of the send a moment after it.
 		time.Sleep(200 * time.Millisecond)
 	}
-	x.waitSignal(t, syscall.SIGTERM)
-	x.exitGuest(t, 0)
-	x.waitExit(t)
+	sigs <- syscall.SIGHUP
+	<-sending
+	sigs <- syscall.SIGTERM
+	select {
+	case sig := <-ended:
+		t.Fatalf("ended by %s with one signal of each kind unsent", sig)
+	case <-time.After(200 * time.Millisecond):
+	}
+	sigs <- syscall.SIGHUP
+	select {
+	case sig := <-ended:
+		if sig != syscall.SIGHUP {
+			t.Fatalf("ended by %s, want SIGHUP", sig)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("a second unsent SIGHUP did not end hull")
+	}
 }
 
 // Closing the terminal ends hull even when the command ignores SIGHUP. The
@@ -282,7 +477,7 @@ func TestExecEndsWhenTheTerminalCloses(t *testing.T) {
 		for _, ctty := range []bool{true, false} {
 			t.Run(fmt.Sprintf("tty=%t,ctty=%t", tty, ctty), func(t *testing.T) {
 				master, slave := newPTY(t)
-				x := startExecSession(t, slave, tty, ctty, false)
+				x := startExecSession(t, execSetup{stdin: slave, tty: tty, ctty: ctty})
 				if tty {
 					waitRaw(t, slave)
 				}
@@ -310,7 +505,7 @@ func TestExecEndsWhenTheTerminalCloses(t *testing.T) {
 // A closed terminal does not cost a command that ends on SIGHUP its status.
 func TestExecKeepsTheStatusOfACommandThatEndsOnHangup(t *testing.T) {
 	master, slave := newPTY(t)
-	x := startExecSession(t, slave, true, true, false)
+	x := startExecSession(t, execSetup{stdin: slave, tty: true, ctty: true})
 	waitRaw(t, slave)
 	_ = slave.Close()
 	_ = master.Close()
