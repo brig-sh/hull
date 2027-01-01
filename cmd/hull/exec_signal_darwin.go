@@ -19,12 +19,19 @@ package main
 import (
 	"os"
 	"os/signal"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
 
-// signalBound is how long a caught signal may wait to be sent to the guest.
-const signalBound = 2 * time.Second
+const (
+	// signalBound is how long a caught signal may wait to be sent to the guest.
+	signalBound = 2 * time.Second
+	// repeatGrace is how long it may still wait once the same signal came
+	// again. A write to a guest that reads takes far less, and a user who
+	// presses ^C twice does not notice it.
+	repeatGrace = 200 * time.Millisecond
+)
 
 // relaySignals passes the signals caught on sigs to the guest with send, one
 // at a time and in order. A signal that cannot get there ends hull instead,
@@ -32,45 +39,67 @@ const signalBound = 2 * time.Second
 //   - send has not returned without an error within bound. It blocks when the
 //     guest has stopped reading, for one because the command does not read
 //     its stdin.
-//   - the same signal comes again while the first is still unsent.
+//   - the same signal came again, and the first is still unsent repeatGrace
+//     later. A repeat says that whoever sends it will not wait for the bound.
+//     It says nothing against a first signal whose send is about to return,
+//     as with two signals a millisecond apart, hence the grace.
 //   - guestStopped says that the guest does not run. A send can succeed then,
 //     into the buffer of the socket, and nobody reads it.
+//
+// A repeat is sent like any other signal. Further ones are dropped while it is
+// unsent, as the kernel does with a signal that is already pending.
 //
 // A signal that was sent is the command's to act on. The agent does not say
 // what became of it, so hull waits for the command from then on.
 func relaySignals(sigs <-chan os.Signal, bound time.Duration, send func(syscall.Signal) error,
 	guestStopped func() bool, end func(syscall.Signal)) {
-	// Room for one unsent signal of each kind caught, so neither blocks.
-	queue, sent := make(chan syscall.Signal, 8), make(chan syscall.Signal, 8)
+	type caught struct {
+		sig    syscall.Signal
+		repeat bool // the same signal was unsent when this one came
+		sent   atomic.Bool
+	}
+	// endUnsent ends hull if c is still unsent after d.
+	endUnsent := func(c *caught, d time.Duration) {
+		time.AfterFunc(d, func() {
+			if !c.sent.Load() {
+				end(c.sig)
+			}
+		})
+	}
+	// Room for the unsent signal of each kind caught and its repeat, so that
+	// the loop never blocks.
+	queue := make(chan *caught, 8)
 	go func() {
-		for sig := range queue {
-			if send(sig) == nil {
-				sent <- sig
+		for c := range queue {
+			if send(c.sig) == nil {
+				c.sent.Store(true)
 			}
 		}
 	}()
-	unsent := map[syscall.Signal]*time.Timer{}
-	for {
-		select {
-		case s := <-sigs:
-			sig, ok := s.(syscall.Signal)
-			if !ok {
+	last := map[syscall.Signal]*caught{}
+	for s := range sigs {
+		sig, ok := s.(syscall.Signal)
+		if !ok {
+			continue
+		}
+		prev := last[sig]
+		repeat := prev != nil && !prev.sent.Load()
+		if repeat {
+			endUnsent(prev, repeatGrace)
+			if prev.repeat {
 				continue
 			}
-			if unsent[sig] != nil {
-				end(sig)
-				return
-			}
-			unsent[sig] = time.AfterFunc(bound, func() { end(sig) })
-			queue <- sig
+		}
+		c := &caught{sig: sig, repeat: repeat}
+		last[sig] = c
+		endUnsent(c, bound)
+		queue <- c
+		// Not in the loop: it runs ps, which can take long on a busy host.
+		go func() {
 			if guestStopped() {
 				end(sig)
-				return
 			}
-		case sig := <-sent:
-			unsent[sig].Stop()
-			delete(unsent, sig)
-		}
+		}()
 	}
 }
 

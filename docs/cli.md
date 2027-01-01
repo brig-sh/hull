@@ -154,10 +154,11 @@ ignored, as `nohup` ignores SIGHUP, stays ignored.
 
 A signal that cannot be sent to the guest ends hull instead, as if hull had
 not caught it. This is so when the instance's VMM process is stopped, as after
-`hull pause`, and when the guest has read no more of the session for 2
-seconds, for example because the command does not read its stdin. The same
-signal sent again within those 2 seconds ends hull at once. The guest kills
-the command when the session closes.
+`hull pause`, and when the signal cannot be written to the guest within 2
+seconds, for example because the command does not read its stdin. If the same
+signal comes again while the first still waits, hull gives the first another
+0.2 seconds rather than the full 2. The guest kills the command when the
+session closes.
 
 If the terminal on hull's stdin closes, the command gets SIGHUP. If it has
 not ended 2 to 4 seconds later, hull closes the session, which kills the
