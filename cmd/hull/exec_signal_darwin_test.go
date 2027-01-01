@@ -499,8 +499,8 @@ func TestRelaySignalsSendsARepeatedSignal(t *testing.T) {
 	}
 }
 
-// While a signal is unsent, the same one again ends hull at once, and another
-// kind does not. After it was sent, it can come again.
+// While a signal is unsent, the same one again ends hull after repeatGrace, and
+// another kind does not. After it was sent, it can come again.
 func TestRelaySignalsEndsOnASecondUnsentSignal(t *testing.T) {
 	sigs := make(chan os.Signal) // unbuffered: a send returns once it is taken
 	sending, release := make(chan syscall.Signal), make(chan struct{})
