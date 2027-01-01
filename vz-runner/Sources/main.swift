@@ -1238,6 +1238,10 @@ class VZManager: NSObject, VZVirtualMachineDelegate {
             signal(SIGTERM, signalHandler)
             signal(SIGINT, signalHandler)
             signal(SIGUSR1, checkpointSignalHandler)
+            // The agent bridge writes to host clients that can hang up at
+            // any time. A write to a closed socket must fail with EPIPE
+            // and end that bridge, not kill the VM.
+            signal(SIGPIPE, SIG_IGN)
 
             if config.restore {
                 print("VZRunner: restoring VM state from \(config.vmStatePath)", to: &standardError)
@@ -1444,17 +1448,15 @@ class VZManager: NSObject, VZVirtualMachineDelegate {
                         close(clientFD)
                         return
                     }
-                    print("VZRunner: agent bridge: client connected, dialing guest port 1024", to: &standardError)
-                    fflush(stderr)
+                    // Nothing is printed per connection. In a foreground run
+                    // stderr is the user's terminal, and hull dials this
+                    // socket until the guest agent answers. A failed dial
+                    // before the agent listens is expected.
                     socketDevice.connect(toPort: 1024) { result in
                         switch result {
-                        case .failure(let error):
-                            print("VZRunner: agent bridge: vsock connect failed: \(error)", to: &standardError)
-                            fflush(stderr)
+                        case .failure:
                             close(clientFD)
                         case .success(let connection):
-                            print("VZRunner: agent bridge: guest connection established (fd \(connection.fileDescriptor))", to: &standardError)
-                            fflush(stderr)
                             let bridge = AgentBridge(clientFD: clientFD, connection: connection)
                             self.bridgesLock.lock()
                             self.bridges.append(bridge)
