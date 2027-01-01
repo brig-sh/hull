@@ -86,6 +86,20 @@ func (l *rejectLog) report(protocol string, guest netip.Addr, dst netip.Addr, po
 	log.Warnf("egress: rejected %s from %s to %s", protocol, guest, net.JoinHostPort(dst.String(), strconv.Itoa(int(port))))
 }
 
+// metadataService is the address a cloud serves a machine's credentials at.
+var metadataService = netip.AddrFrom4([4]byte{169, 254, 169, 254})
+
+// reportLinkLocal is report for a link-local destination. The whole range has
+// one limit, so a guest that scans it writes one line and not one for each
+// address. The metadata service has its own, so that no other probe hides one
+// of it.
+func (l *rejectLog) reportLinkLocal(protocol string, guest netip.Addr, dst netip.Addr, port uint16) {
+	if !l.first(fmt.Sprintf("link-local|%s|%s|%t", protocol, guest, dst == metadataService), time.Now()) {
+		return
+	}
+	log.Warnf("egress: rejected %s from %s to %s", protocol, guest, net.JoinHostPort(dst.String(), strconv.Itoa(int(port))))
+}
+
 // reportCut is report for a flow a cut refused, not the policy.
 func (l *rejectLog) reportCut(protocol string, guest netip.Addr, dst netip.Addr, port uint16) {
 	if !l.first(fmt.Sprintf("cut|%s|%s|%s|%d", protocol, guest, dst, port), time.Now()) {
@@ -152,6 +166,7 @@ func tcpForwarder(s *stack.Stack, egress *egressState, divs *diverts, gateway tc
 			return
 		}
 		if linkLocal.Contains(dst) {
+			rejects.reportLinkLocal("tcp", toNetip(guest), toNetip(dst), port)
 			r.Complete(true)
 			return
 		}
@@ -240,10 +255,14 @@ func udpForwarder(s *stack.Stack, egress *egressState, divs *diverts, gateway tc
 		if egress.cutSince(ticket) {
 			return
 		}
-		if linkLocal.Contains(dst) || dst == header.IPv4Broadcast {
+		if dst == header.IPv4Broadcast {
 			return
 		}
 		if divs.match(toNetip(dst), port) != nil || dst == gateway {
+			return
+		}
+		if linkLocal.Contains(dst) {
+			rejects.reportLinkLocal("udp", toNetip(guest), toNetip(dst), port)
 			return
 		}
 		if !egress.inForce().AllowsConnection(toNetip(guest), toNetip(dst)) {
