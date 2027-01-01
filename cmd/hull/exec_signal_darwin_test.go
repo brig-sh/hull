@@ -426,6 +426,79 @@ func TestExecDiesOfASignalToAPausedGuest(t *testing.T) {
 	x.waitKilledBy(t, syscall.SIGHUP)
 }
 
+// Two equal signals a millisecond apart do not end hull when the agent reads.
+func TestExecSurvivesARepeatedSignal(t *testing.T) {
+	for run := range 15 {
+		x := startExecSession(t, execSetup{})
+		for range 2 {
+			if err := x.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+				t.Fatalf("run %d: %v", run, err)
+			}
+			time.Sleep(time.Millisecond)
+		}
+		x.waitSignal(t, syscall.SIGTERM)
+		select {
+		case <-x.done:
+		case <-time.After(400 * time.Millisecond):
+			x.exitGuest(t, 43)
+		}
+		if status, stderr := x.waitExit(t); !status.Exited() || status.ExitStatus() != 43 {
+			t.Errorf("run %d: hull ended with %#x, want exit status 43; stderr %q", run, status, stderr)
+		}
+	}
+}
+
+// Nor do they when the look at the VMM or the write itself is slow. Both
+// signals are sent, in order with one of another kind.
+func TestRelaySignalsSendsARepeatedSignal(t *testing.T) {
+	for name, delay := range map[string]struct{ stopped, send time.Duration }{
+		"fast":      {},
+		"slow ps":   {stopped: 300 * time.Millisecond},
+		"slow send": {send: 20 * time.Millisecond},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for run := range 20 {
+				sigs := make(chan os.Signal, 4)
+				sent, ended := make(chan syscall.Signal, 4), make(chan syscall.Signal, 4)
+				go relaySignals(sigs, time.Hour,
+					func(sig syscall.Signal) error {
+						time.Sleep(delay.send)
+						sent <- sig
+						return nil
+					},
+					func() bool {
+						time.Sleep(delay.stopped)
+						return false
+					},
+					func(sig syscall.Signal) { ended <- sig })
+				want := []syscall.Signal{syscall.SIGTERM, syscall.SIGTERM, syscall.SIGHUP}
+				for _, sig := range want {
+					sigs <- sig
+					time.Sleep(time.Millisecond)
+				}
+				for i, sig := range want {
+					select {
+					case got := <-sent:
+						if got != sig {
+							t.Fatalf("run %d: signal %d sent is %s, want %s", run, i, got, sig)
+						}
+					case sig := <-ended:
+						t.Fatalf("run %d: ended by %s", run, sig)
+					case <-time.After(20 * time.Second):
+						t.Fatalf("run %d: signal %d was not sent", run, i)
+					}
+				}
+				select {
+				case sig := <-ended:
+					t.Fatalf("run %d: ended by %s", run, sig)
+				case <-time.After(300 * time.Millisecond):
+				}
+				close(sigs)
+			}
+		})
+	}
+}
+
 // While a signal is unsent, the same one again ends hull at once, and another
 // kind does not. After it was sent, it can come again.
 func TestRelaySignalsEndsOnASecondUnsentSignal(t *testing.T) {
