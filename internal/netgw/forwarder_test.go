@@ -18,9 +18,12 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	logtest "github.com/sirupsen/logrus/hooks/test"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/checksum"
 	"gvisor.dev/gvisor/pkg/tcpip/header"
@@ -378,5 +381,39 @@ func TestRejectLogReportsAgainAfterTheInterval(t *testing.T) {
 	}
 	if !l.first("k", start.Add(rejectLogInterval)) {
 		t.Fatal("a repeat once the interval ran out was held back")
+	}
+}
+
+// The policy is never asked about a link-local destination, but the guest was
+// refused one, and a probe of the metadata service is the refusal a reader of
+// the log looks for first.
+func TestLinkLocalRefusalIsLogged(t *testing.T) {
+	hook := logtest.NewGlobal()
+	defer hook.Reset()
+	n, dials := divertNetwork(t, nil, nil)
+	m := join(t, n)
+	// A scan is one line, and hides no probe of the metadata service.
+	for _, dst := range []string{"169.254.0.1", "169.254.0.2", "169.254.169.254", "169.254.169.254"} {
+		m.send(t, tcpSYN4(t, m, dst, 80))
+		m.send(t, udpDatagram4(t, m, dst, 53))
+	}
+	m.send(t, udpDatagram4(t, m, "255.255.255.255", 9999))
+	expectNoDial(t, dials)
+
+	var got []string
+	for _, e := range hook.AllEntries() {
+		if strings.HasPrefix(e.Message, "egress: rejected") {
+			got = append(got, e.Message)
+		}
+	}
+	slices.Sort(got)
+	want := []string{
+		"egress: rejected tcp from " + testGuestIP + " to 169.254.0.1:80",
+		"egress: rejected tcp from " + testGuestIP + " to 169.254.169.254:80",
+		"egress: rejected udp from " + testGuestIP + " to 169.254.0.1:53",
+		"egress: rejected udp from " + testGuestIP + " to 169.254.169.254:53",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("rejection lines = %q, want %q", got, want)
 	}
 }

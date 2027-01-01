@@ -63,7 +63,9 @@ hull network-gateway --socket ... \
 Link-local `169.254.0.0/16` needs no rule, and a rule for it does nothing.
 The forwarder short-circuits that range before the policy is consulted, with a
 reset for TCP and a drop for UDP. An allow rule for it can never take effect
-and a deny rule for it changes nothing.
+and a deny rule for it changes nothing. The gateway logs the attempt as it logs
+one that the policy rejects, with or without a policy, but at most one line for
+the whole range and one for `169.254.169.254` every 30 seconds.
 
 ## How a rule is matched
 
