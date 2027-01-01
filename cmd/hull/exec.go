@@ -155,19 +155,57 @@ func execInstance(_ context.Context, cmd *cli.Command) error {
 		Cols: opts.cols,
 	}
 	// Signals that would end hull go to the command instead, and hull then
-	// exits with the command's status. That includes a SIGINT under -t: raw
+	// exits with the command's status; relaySignals says when one ends hull
+	// after all. That includes a SIGINT under -t with a terminal on stdin: raw
 	// mode turns ^C into a byte, so one that arrives was sent by a process,
 	// and dying of it would leave the terminal raw. They are caught from
-	// before the command can start, so none is lost while it does, and none
-	// ends hull once the terminal is raw. A SIGHUP that hull was started with
-	// ignored, as nohup does, is not meant for the command either.
+	// before the command can start, so none is lost while it does.
+	//
+	// A SIGHUP or SIGINT that hull was started with ignored is not meant for
+	// the command either: nohup ignores SIGHUP, and a shell ignores SIGINT for
+	// a background job. Go catches an ignored SIGTERM regardless and cannot
+	// tell that it was ignored, so SIGTERM is always caught, as on Linux.
 	sigs := make(chan os.Signal, 4)
-	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
-	hupIgnored := signal.Ignored(syscall.SIGHUP)
+	hupIgnored, intIgnored := signal.Ignored(syscall.SIGHUP), signal.Ignored(syscall.SIGINT)
+	signal.Notify(sigs, syscall.SIGTERM)
 	if !hupIgnored {
 		signal.Notify(sigs, syscall.SIGHUP)
 	}
+	if !intIgnored {
+		signal.Notify(sigs, syscall.SIGINT)
+	}
 	defer signal.Stop(sigs)
+
+	// lastHUP is when a SIGHUP last went to the command, in Unix nanoseconds.
+	var lastHUP atomic.Int64
+	forward := func(sig syscall.Signal) error {
+		if sig == syscall.SIGHUP {
+			lastHUP.Store(time.Now().UnixNano())
+		}
+		return writeJSON(agentproto.TypeSignal, agentproto.Signal{Signal: int(sig)})
+	}
+	// opened is closed once the command is open and the terminal is raw: the
+	// agent drops a signal for a session it does not know. The relay runs
+	// before that, since the open request can block as well.
+	opened := make(chan struct{})
+	// termMu keeps the terminal from going raw while a signal ends hull, and
+	// guards origTermios until opened is closed.
+	var termMu sync.Mutex
+	var origTermios *syscall.Termios
+	go relaySignals(sigs, signalBound,
+		func(sig syscall.Signal) error {
+			<-opened
+			return forward(sig)
+		},
+		func() bool {
+			stopped, err := hostVMM.stopped(state.PID)
+			return err == nil && stopped
+		},
+		func(sig syscall.Signal) {
+			termMu.Lock() // for good: hull ends here
+			restoreTerminal(origTermios)
+			dieBySignal(sig)
+		})
 
 	if err := writeJSON(agentproto.TypeOpen, req); err != nil {
 		return fmt.Errorf("send open request: %w", err)
@@ -175,30 +213,17 @@ func execInstance(_ context.Context, cmd *cli.Command) error {
 
 	// Raw mode is stdin's business: it is the descriptor whose echo and line
 	// discipline we take over.
-	var origTermios *syscall.Termios
 	if useTTY && stdinIsTTY {
+		termMu.Lock()
 		origTermios, err = makeRawTerminal(stdinFd)
+		termMu.Unlock()
 		if err != nil {
 			return fmt.Errorf("set raw mode: %w", err)
 		}
 		defer restoreTerminal(origTermios)
 	}
 
-	// lastHUP is when a SIGHUP last went to the command, in Unix nanoseconds.
-	var lastHUP atomic.Int64
-	forward := func(sig syscall.Signal) {
-		if sig == syscall.SIGHUP {
-			lastHUP.Store(time.Now().UnixNano())
-		}
-		_ = writeJSON(agentproto.TypeSignal, agentproto.Signal{Signal: int(sig)})
-	}
-	go func() {
-		for sig := range sigs {
-			if s, ok := sig.(syscall.Signal); ok {
-				forward(s)
-			}
-		}
-	}()
+	close(opened)
 
 	// A command that ignores SIGHUP must not keep hull, and itself, running
 	// behind a terminal that was closed. Closing the connection makes the
@@ -218,7 +243,7 @@ func execInstance(_ context.Context, cmd *cli.Command) error {
 			// end.
 			time.Sleep(hangupSettle)
 			if lastHUP.Load() <= alive {
-				go forward(syscall.SIGHUP)
+				go func() { _ = forward(syscall.SIGHUP) }()
 			}
 			time.Sleep(hangupGrace)
 			hungUp.Store(true)

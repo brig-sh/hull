@@ -149,14 +149,22 @@ command, with `-t` or without. hull then waits for the command and exits with
 its status. The signal goes to the command alone, not to its process group. A
 command that ignores it keeps hull waiting: an interactive shell ignores
 SIGTERM, so use SIGHUP to end one. With `-t` on a terminal, Ctrl-C reaches the
-guest as a byte, not as a signal. A SIGHUP that hull was started with ignored,
-as under `nohup`, stays ignored.
+guest as a byte, not as a signal. A SIGHUP or SIGINT that hull was started with
+ignored, as `nohup` ignores SIGHUP, stays ignored.
+
+A signal that cannot be sent to the guest ends hull instead, as if hull had
+not caught it. This is so when the instance's VMM process is stopped, as after
+`hull pause`, and when the guest has read no more of the session for 2
+seconds, for example because the command does not read its stdin. The same
+signal sent again within those 2 seconds ends hull at once. The guest kills
+the command when the session closes.
 
 If the terminal on hull's stdin closes, the command gets SIGHUP. If it has
 not ended 2 to 4 seconds later, hull closes the session, which kills the
 command, and exits with status 1. This does not apply under `nohup`, or when
-stdin is not a terminal. To read the command's own status, keep the terminal
-open until hull exits.
+stdin is not a terminal. When stdin was opened as `/dev/tty`, hull sees the
+terminal close only once the shell that controls it has exited. To read the
+command's own status, keep the terminal open until hull exits.
 
 On Linux `hull exec` runs the command through containerd and urunc, which
 changes what `--user` takes, which signals reach the command, and how `-t`

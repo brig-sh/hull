@@ -70,7 +70,8 @@ func isTerminal(fd int) bool {
 // end. Two checks, because macOS has two states for it. Once the pty master is
 // closed, poll says POLLHUP while tcgetattr still succeeds. Once the session
 // leader has exited too, the terminal is revoked: tcgetattr fails, and poll
-// says POLLNVAL, which it also says of a live /dev/tty.
+// says POLLNVAL. It says that of a live /dev/tty too, so when fd was opened as
+// /dev/tty, only the second state is seen.
 func terminalHungUp(fd int) bool {
 	if !isTerminal(fd) {
 		return true
