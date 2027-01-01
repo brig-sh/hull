@@ -269,7 +269,8 @@ these differences:
   `stopped`: containerd cannot tell one that was never started from one whose
   task was deleted. A task that is created but not started is `starting`, a
   running one `running`, and one that exited `stopped`, with its exit code.
-  Any other status containerd reports, such as `paused`, is printed under
+  A running task whose monitor is stopped is `paused`; see `hull pause` in
+  [cli.md](cli.md). Any other status containerd reports is printed under
   containerd's name. A container whose task containerd cannot read, as when
   its shim does not answer, is listed as `unreadable`, with no PID, and the
   other containers are still listed. `hull inspect` of it fails with
@@ -320,7 +321,8 @@ these differences:
   its snapshot, if the task has not exited within 5 seconds.
 - `hull stop` sends the task SIGTERM, then SIGKILL if it has not exited
   within `--timeout` seconds (10 by default), and fails if it has not exited
-  5 seconds after that. It first kills and deletes the exec processes a
+  5 seconds after that. An instance that is paused cannot act on SIGTERM,
+  so for it `hull stop` does not wait before the SIGKILL. It first kills and deletes the exec processes a
   killed `hull exec` left, as `hull rm` does, and fails if one has not
   exited 5 seconds after its SIGKILL. It then deletes the task, and
   keeps the container, its snapshot and its log until `hull rm`. A task that

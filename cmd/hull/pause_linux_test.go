@@ -332,4 +332,17 @@ func TestPausedInstanceCommandsAgainstDaemon(t *testing.T) {
 	if took := time.Since(start); took > 60*time.Second {
 		t.Errorf("stop of a paused instance took %s: it waited for a graceful end", took)
 	}
+
+	// A monitor whose state cannot be read may be running, so it keeps its
+	// graceful end: the stop waits for the whole timeout.
+	containerdtest.StartTask(ctx, t, f.c, "hidden", "sleep", "300")
+	hostVMM = &fakeVMM{alive: true, readErr: errors.New("permission denied")}
+	start = time.Now()
+	out, err = f.run(f.ns, "stop", "-t", "3", "hidden")
+	if err != nil || out != "Instance hidden stopped\n" {
+		t.Errorf("stop = %q, %v", out, err)
+	}
+	if took := time.Since(start); took < 3*time.Second {
+		t.Errorf("stop of an instance whose state cannot be read took %s, want the timeout of 3s first", took)
+	}
 }
