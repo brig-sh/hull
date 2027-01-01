@@ -72,13 +72,27 @@ func (linuxVMM) isVMM(pid int, state *store.InstanceState) bool {
 	if pid <= 0 {
 		return false
 	}
+	backend := ""
+	if state != nil {
+		backend = state.Backend
+	}
 	dir := filepath.Join(procRoot, strconv.Itoa(pid))
 	program, err := os.Readlink(filepath.Join(dir, "exe"))
 	switch {
 	case err == nil:
 		// An updated install leaves the running monitor's file deleted,
 		// which the kernel says after the name.
-		program = strings.TrimSuffix(program, " (deleted)")
+		if runsMonitor(filepath.Base(strings.TrimSuffix(program, " (deleted)")), backend) {
+			return true
+		}
+		// The link has symlinks resolved, so a monitor installed as a symlink
+		// to a file of another name does not match by it. hull run accepted
+		// that monitor by its first argument, see checkBooted.
+		raw, err := os.ReadFile(filepath.Join(dir, "cmdline"))
+		if err != nil {
+			return false
+		}
+		program, _, _ = strings.Cut(string(raw), "\x00")
 	case errors.Is(err, fs.ErrNotExist), errors.Is(err, syscall.ESRCH):
 		return false
 	default:
@@ -94,10 +108,6 @@ func (linuxVMM) isVMM(pid int, state *store.InstanceState) bool {
 		if program == "" {
 			return false
 		}
-	}
-	backend := ""
-	if state != nil {
-		backend = state.Backend
 	}
 	return runsMonitor(filepath.Base(program), backend)
 }

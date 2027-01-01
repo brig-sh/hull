@@ -136,6 +136,8 @@ func TestLinuxVMMIsVMM(t *testing.T) {
 		{"the monitor of an install that was updated since", "/var/lib/brig/data/bin/hvi (deleted)", "", hvi, true},
 		{"another program holds the pid", "/usr/bin/tail", "", hvi, false},
 		{"a name that only contains the monitor's", "/usr/bin/hvi-notes", "", hvi, false},
+		{"the monitor is a symlink to a file of another name", "/opt/hvi/hvi-1.2.3", "/usr/local/bin/hvi\x00boot\x00", hvi, true},
+		{"another program holds the pid, by both names", "/usr/bin/tail", "tail\x00-f\x00hvi\x00", hvi, false},
 		{"qemu carries its architecture", "/usr/bin/qemu-system-x86_64", "", of("qemu"), true},
 		{"qemu record, another program", "/usr/bin/hvi", "", of("qemu"), false},
 		{"hvt runs solo5-hvt", "/usr/bin/solo5-hvt", "", of("hvt"), true},
