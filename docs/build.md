@@ -17,11 +17,9 @@ start a VM.
 
 - An Apple Silicon Mac. On Linux the CLI has only `hull assets`,
   `hull exec`, `hull images`, `hull inspect`, `hull logs`,
-  `hull network-gateway`, `hull ps`, `hull pull`, `hull rm`, `hull rmi`,
-  `hull run`, `hull stop` and `hull version` so far;
-  `hull pause` and `hull resume` exist there too, but only answer
-  unsupported; see
-  [Building on Linux](#building-on-linux).
+  `hull network-gateway`, `hull pause`, `hull ps`, `hull pull`,
+  `hull resume`, `hull rm`, `hull rmi`, `hull run`, `hull stop` and
+  `hull version` so far; see [Building on Linux](#building-on-linux).
 - **Go** 1.26.11 or later, the version `go.mod` declares.
 - **Xcode command line tools**, which supply Swift. `vz-runner` declares
   `swift-tools-version:5.9` and a macOS 14 deployment target.
@@ -94,11 +92,9 @@ A Linux port has started. It can start an instance in the background, with
 no network, on a CNI bridge or on a `hull network-gateway`, run commands in
 it, read its log and stop it, and little else yet. `make linux`, or plain `make` on a Linux host, builds a `hull` whose
 only commands are `hull assets`, `hull exec`, `hull images`,
-`hull inspect`, `hull logs`, `hull network-gateway`, `hull ps`,
-`hull pull`, `hull rm`, `hull rmi`, `hull run`, `hull stop` and
-`hull version`. `hull pause` and `hull resume` exist too, but only answer
-`unsupported: shim_no_pause` and exit 7. It builds no runners and signs
-nothing.
+`hull inspect`, `hull logs`, `hull network-gateway`, `hull pause`,
+`hull ps`, `hull pull`, `hull resume`, `hull rm`, `hull rmi`, `hull run`,
+`hull stop` and `hull version`. It builds no runners and signs nothing.
 
 ```bash
 make                        # dist/hull_linux_<host arch>
@@ -273,7 +269,8 @@ these differences:
   `stopped`: containerd cannot tell one that was never started from one whose
   task was deleted. A task that is created but not started is `starting`, a
   running one `running`, and one that exited `stopped`, with its exit code.
-  Any other status containerd reports, such as `paused`, is printed under
+  A running task whose monitor is stopped is `paused`; see `hull pause` in
+  [cli.md](cli.md). Any other status containerd reports is printed under
   containerd's name. A container whose task containerd cannot read, as when
   its shim does not answer, is listed as `unreadable`, with no PID, and the
   other containers are still listed. `hull inspect` of it fails with
@@ -324,7 +321,8 @@ these differences:
   its snapshot, if the task has not exited within 5 seconds.
 - `hull stop` sends the task SIGTERM, then SIGKILL if it has not exited
   within `--timeout` seconds (10 by default), and fails if it has not exited
-  5 seconds after that. It first kills and deletes the exec processes a
+  5 seconds after that. An instance that is paused cannot act on SIGTERM,
+  so for it `hull stop` does not wait before the SIGKILL. It first kills and deletes the exec processes a
   killed `hull exec` left, as `hull rm` does, and fails if one has not
   exited 5 seconds after its SIGKILL. It then deletes the task, and
   keeps the container, its snapshot and its log until `hull rm`. A task that

@@ -72,6 +72,7 @@ func inspectInstance(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 	rec := instanceRecord(inst)
+	withPaused(hostVMM, rec)
 	namespace := containerd.ResolveNamespace(cmd.String("namespace"))
 	withNetworkAddress(rec, namespace)
 	// The path hull run computes for this name, not one a label names, as

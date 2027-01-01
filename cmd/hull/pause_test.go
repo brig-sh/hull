@@ -16,7 +16,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -439,7 +438,7 @@ func TestRecordJSONAlwaysCarriesPaused(t *testing.T) {
 
 func TestPauseCapability(t *testing.T) {
 	got := capabilitiesOf(newApp()).Pause
-	if got == nil || got.HVI != (runtime.GOOS == "darwin") {
+	if got == nil || !got.HVI {
 		t.Fatalf("pause capability %+v on %s", got, runtime.GOOS)
 	}
 	if capabilitiesOf(&cli.Command{Name: "hull"}).Pause != nil {
@@ -452,15 +451,6 @@ func TestPauseCommandsAreRegistered(t *testing.T) {
 	for _, name := range []string{"pause", "resume"} {
 		if app.Command(name) == nil {
 			t.Errorf("no %s command", name)
-		}
-	}
-	if runtime.GOOS != "linux" {
-		return
-	}
-	for _, name := range []string{"pause", "resume"} {
-		code, line := exitStatus(newApp().Run(context.Background(), []string{"hull", name, "web"}))
-		if code != 7 || line != "unsupported: shim_no_pause" {
-			t.Errorf("%s: exit %d %q", name, code, line)
 		}
 	}
 }
