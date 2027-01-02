@@ -38,6 +38,10 @@ func TestParseForwardReadsTheFlagGrammar(t *testing.T) {
 		// keeps taking it and records the address it binds.
 		{":8080=10.87.0.2:80", Forward{"tcp", "0.0.0.0:8080", "10.87.0.2:80"}},
 		{"udp::53=10.87.0.2:53", Forward{"udp", "0.0.0.0:53", "10.87.0.2:53"}},
+		{"unix:/run/s/db.sock=10.87.0.2:5432", Forward{"unix", "/run/s/db.sock", "10.87.0.2:5432"}},
+		// A path may hold the separator. An address cannot, so the last one is
+		// where the path ends.
+		{"unix:/run/a=b/db.sock=10.87.0.2:5432", Forward{"unix", "/run/a=b/db.sock", "10.87.0.2:5432"}},
 	} {
 		got, err := ParseForward(tc.in)
 		if err != nil {
@@ -63,6 +67,18 @@ func TestParseForwardRefusesWhatCannotBeInstalled(t *testing.T) {
 		// forwarder splits a remote on its colons and calls To4 on the result,
 		// so it would reach the caller as the gateway's own failure.
 		"127.0.0.1:8080=[fd00::2]:80",
+		"unix:/run/db.sock=[fd00::2]:80",
+		"unix:/run/db.sock=db:5432",
+		"unix:db.sock=10.87.0.2:80",         // relative to whose directory?
+		"unix:=10.87.0.2:80",                // no path
+		"unix:/=10.87.0.2:80",               // no file
+		"unix:/run/../db.sock=10.87.0.2:80", // two spellings of one path
+		"unix:/run//db.sock=10.87.0.2:80",
+		"unix:/run/db.sock/=10.87.0.2:80",
+		"unix:/run/a\nb=10.87.0.2:80", // the path is logged
+		"unix:/" + strings.Repeat("a", maxUnixPath) + "=10.87.0.2:80",
+		"unix:127.0.0.1:80=10.87.0.2:80",
+		"/run/db.sock=10.87.0.2:80", // a path without the prefix is not tcp
 	} {
 		if _, err := ParseForward(in); err == nil {
 			t.Fatalf("ParseForward(%q) was accepted", in)

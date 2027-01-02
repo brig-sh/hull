@@ -72,6 +72,17 @@ func TestGatewayRefusesBadEgressRules(t *testing.T) {
 			args: []string{"--egress-default", "maybe"},
 			want: "--egress-default",
 		},
+		// Taken as one glob these would deny neither host.
+		{
+			name: "two rules joined by a comma",
+			args: []string{"--egress-default", "allow", "--egress-deny", "host=a.example.com,host=b.example.com"},
+			want: "a host glob holds no comma",
+		},
+		{
+			name: "two hosts joined by a comma",
+			args: []string{"--egress-default", "allow", "--egress-deny", "host=a.example.com,b.example.com"},
+			want: "a host glob holds no comma",
+		},
 		{
 			name: "rules without a default",
 			args: []string{"--egress-allow", "host=*.example.com"},

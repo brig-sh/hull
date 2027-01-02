@@ -186,6 +186,12 @@ func parseRules(flag string, rules []string) (ruleSet, error) {
 			if glob == "" {
 				return ruleSet{}, fmt.Errorf("invalid %s %q: the host glob is empty", flag, rule)
 			}
+			// No name holds a comma, so such a glob matches nothing. It is
+			// two rules joined, and a deny list taken as one glob would
+			// deny neither name.
+			if strings.Contains(glob, ",") {
+				return ruleSet{}, fmt.Errorf("invalid %s %q: a host glob holds no comma, give each rule on its own", flag, rule)
+			}
 			if _, err := path.Match(glob, "example.com"); err != nil {
 				return ruleSet{}, fmt.Errorf("invalid %s %q: %v", flag, rule, err)
 			}

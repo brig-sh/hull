@@ -161,7 +161,9 @@ hull network-gateway --socket /tmp/gw.sock \
 
 `--forward` exposes a guest port on the host, as
 `hostaddr:port=guestip:port`. It is ingress, and no egress rule applies to it.
-Prefix the host address with `udp:` for a UDP forward.
+Prefix the host address with `udp:` for a UDP forward, or use a Unix socket
+in its place; see
+[Forwarding from a Unix socket](#forwarding-from-a-unix-socket).
 
 Leaving the host address out, as `:8080=10.87.0.10:80`, means every interface.
 It is recorded as `0.0.0.0:8080`, so a read of the set names the address the
@@ -218,6 +220,36 @@ and reads back as `0.0.0.0:3000`, and a host named rather than addressed is a
 The guest side must be an IPv4 address. The gateway forwards no IPv6 and the
 guest network is IPv4-only, so an IPv6 remote is refused with a 400 rather than
 reaching the forwarder and failing there.
+
+### Forwarding from a Unix socket
+
+Every process on the host can connect to a forward on `127.0.0.1`, whoever
+runs it. A forward from a Unix socket is open to its owner only:
+
+```bash
+curl --unix-socket /tmp/gw.api -X POST http://gw/forwards \
+  -d '{"protocol":"unix","local":"/run/user/1000/db.sock","remote":"10.87.0.10:5432"}'
+```
+
+The flag spells it `--forward unix:/run/user/1000/db.sock=10.87.0.10:5432`.
+The gateway makes the socket, with mode `0600` before it answers at that path,
+and carries each connection to the guest's TCP port. It does not read or
+change the bytes. If the guest does not answer, the gateway closes the
+connection and sends nothing.
+
+`local` must be an absolute path with no `.`, `..` or doubled slash in it, at
+most 103 bytes long, in a directory that exists. The gateway binds the socket
+under a temporary name in that directory first, which leaves about 80 bytes
+for the directory. A path that breaks one of these rules is a 400. A path that
+a live socket or any other file holds is a 409, and the gateway leaves what is
+there alone. It clears a socket that nobody listens on.
+
+A `DELETE` with `protocol=unix` removes the socket, and so does a clean stop
+of the gateway. The claim file, `<socket>.claim`, stays, as it does for the
+gateway's other sockets. `hull version --json` reports a hull that has this as
+`capabilities.gateway.forwardUnix`.
+
+### What the API socket is worth
 
 The `--api` socket binds host ports, so treat it as a control socket rather
 than a probe. Anything that can open it can publish a port, `0.0.0.0`

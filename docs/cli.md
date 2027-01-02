@@ -302,7 +302,7 @@ only; see [Building on Linux](build.md#building-on-linux).
 | `--qemu-socket <path>` | derived from `--socket` plus `.qemu` | stream netdev socket. Carries **both QEMU and hvi** members |
 | `--subnet <cidr>` | `10.87.0.0/24` | virtual subnet |
 | `--gateway-ip <ip>` | `10.87.0.1` | gateway address on that subnet |
-| `--forward <spec>` | | host port forward, `hostaddr:port=guestip:port`. Repeatable |
+| `--forward <spec>` | | host port forward, `hostaddr:port=guestip:port`, or `unix:/path=guestip:port` for a socket only its owner can open. Repeatable |
 | `--host <name=ip>` | | static DNS A record served by the gateway. Repeatable |
 | `--egress-default <verdict>` | unset, meaning unfiltered | `allow` or `deny` for a connection no rule matches |
 | `--egress-allow <rule>` | | `host=<glob>` or `cidr=<cidr>`. Repeatable |
@@ -369,7 +369,8 @@ It does not need to parse `--help` or match error text.
       "egressDefault": true,
       "divert": true,
       "divertLinkLocal": true,
-      "cut": true
+      "cut": true,
+      "forwardUnix": true
     },
     "run": {
       "hostname": true
@@ -389,6 +390,7 @@ It does not need to parse `--help` or match error text.
 | `gateway.divert` | `hull network-gateway` takes `--divert` |
 | `gateway.divertLinkLocal` | `--divert` takes an address in `169.254.0.0/16` |
 | `gateway.cut` | `hull network-gateway` takes `--cut` and serves `/cut` |
+| `gateway.forwardUnix` | `--forward` and `/forwards` take a Unix socket as the host's end |
 | `run.hostname` | `hull run` takes `--hostname` |
 | `pause.hvi` | `hull pause` and `hull resume` work on an `hvi` instance: macOS only |
 | `exec.ttySignals` | `hull exec -t` on a terminal passes SIGHUP and SIGTERM to the command and exits with its status. On Linux under urunc, either one reaches the command as SIGHUP, with SIGKILL 2 seconds later |

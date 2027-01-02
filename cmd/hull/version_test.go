@@ -184,7 +184,7 @@ func runVersionInEmptyHome(t *testing.T, spelling []string, ownStore bool) {
 	if got.Version == nil {
 		t.Errorf("hull version --json has no version: %s", out)
 	}
-	for _, key := range []string{"api", "egressDefault", "divert", "divertLinkLocal", "cut"} {
+	for _, key := range []string{"api", "egressDefault", "divert", "divertLinkLocal", "cut", "forwardUnix"} {
 		if _, ok := got.Capabilities.Gateway[key]; !ok {
 			t.Errorf("hull version --json has no capabilities.gateway.%s: %s", key, out)
 		}

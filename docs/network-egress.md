@@ -166,7 +166,8 @@ such gap at all.
 
 ## What the gateway refuses to start with
 
-A rule it cannot parse stops it, naming the rule. So does `--egress-allow` or
+A rule it cannot parse stops it, naming the rule. Two rules joined by a comma
+are one of those: give each its own flag. So does `--egress-allow` or
 `--egress-deny` without `--egress-default`, which would enforce nothing.
 Unknown flags are refused as they always have been, so an older gateway handed
 these flags fails rather than running wide open while its operator believes it
@@ -298,7 +299,8 @@ type it. It can be run by hand, and the flags beyond the egress policy are:
 --subnet CIDR               virtual subnet, default 10.87.0.0/24
 --gateway-ip ADDR           the gateway's own address on it, default 10.87.0.1
 --forward HOSTADDR:PORT=GUESTIP:PORT
-                            host port forward, repeatable
+                            host port forward, repeatable; unix:/PATH in place
+                            of HOSTADDR:PORT makes a socket for its owner only
 --host NAME=IP              static DNS A record served by the gateway, repeatable
 --project NAME              compose project to supervise; turns on restart policies
 --supervise-interval DUR    liveness poll interval of that loop, default 2s

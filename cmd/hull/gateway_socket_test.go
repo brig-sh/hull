@@ -20,12 +20,15 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/brig-sh/hull/internal/netgw"
 )
 
 // gatewaySocketGreeting is written by a staged listener to every connection
@@ -459,5 +462,81 @@ func TestClaimOwnerOnlyUnixSocketRefusesALiveListener(t *testing.T) {
 	closeReturnedListener(t, second)
 	if err == nil {
 		t.Fatal("a second claim took a socket a live gateway is serving")
+	}
+}
+
+// The socket of a unix forward is the only gate on the guest port behind it,
+// so it answers its owner alone, whatever the umask.
+func TestClaimForwardSocketIsOwnerOnly(t *testing.T) {
+	path := socketPath(t, shortSocketDir(t), "db")
+	l, err := claimForwardSocket(path)
+	if err != nil {
+		t.Fatalf("claimForwardSocket: %v", err)
+	}
+	defer closeReturnedListener(t, l)
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := fi.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("%s is mode %v, want 0600", path, perm)
+	}
+}
+
+// The refusals name the forward, not an --api flag the caller did not pass.
+func TestClaimForwardSocketRefusesWhatIsHeld(t *testing.T) {
+	dir := shortSocketDir(t)
+	live := socketPath(t, dir, "live")
+	first, err := claimForwardSocket(live)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeReturnedListener(t, first)
+	file := socketPath(t, dir, "file")
+	if err := os.WriteFile(file, []byte("mine"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{live, file} {
+		l, err := claimForwardSocket(path)
+		closeReturnedListener(t, l)
+		if err == nil {
+			t.Fatalf("claimed %s, which is held", path)
+		}
+		if strings.Contains(err.Error(), "--api") {
+			t.Errorf("the refusal of a forward socket names --api: %v", err)
+		}
+	}
+	if b, err := os.ReadFile(file); err != nil || string(b) != "mine" {
+		t.Fatalf("the file is %q, %v", b, err)
+	}
+	if c, err := net.Dial("unix", live); err != nil {
+		t.Fatalf("the live socket no longer answers: %v", err)
+	} else {
+		_ = c.Close()
+	}
+}
+
+// A path no gateway could bind is the caller's to fix, so /forwards answers
+// it 400. As a 500 it reads as a failure of the gateway, and is retried.
+func TestClaimForwardSocketTellsABadPathApart(t *testing.T) {
+	dir := shortSocketDir(t)
+	// Short enough to bind, and too long to stage beside.
+	deep := filepath.Join(dir, strings.Repeat("d", unixSocketPathMax-stagedSocketOverhead-len(dir)))
+	if err := os.Mkdir(deep, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ what, path, want string }{
+		{"a directory too long to stage in", socketPath(t, deep, "s"), "staging it needs"},
+		{"a path too long to bind", filepath.Join(deep, strings.Repeat("s", stagedSocketOverhead)), "the limit for a unix socket"},
+		{"a directory that does not exist", socketPath(t, dir, "none/s"), "does not exist"},
+	} {
+		l, err := claimForwardSocket(tc.path)
+		closeReturnedListener(t, l)
+		if !errors.Is(err, netgw.ErrForwardInvalid) || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v, want ErrForwardInvalid saying %q", tc.what, err, tc.want)
+		}
+		if got := forwardStatus(err); got != http.StatusBadRequest {
+			t.Errorf("%s: answered %d, want 400", tc.what, got)
+		}
 	}
 }

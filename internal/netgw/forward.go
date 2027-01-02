@@ -51,11 +51,13 @@ var ErrForwardInvalid = errors.New("invalid forward")
 
 // Forward is one host listener and the guest address behind it.
 type Forward struct {
-	// Protocol is tcp or udp.
+	// Protocol is tcp, udp or unix. A unix forward carries a Unix stream
+	// socket on the host to a TCP port of the guest. See unixforward.go.
 	Protocol string `json:"protocol"`
 	// Local is the host address the gateway listens on, as host:port. An
 	// address of 127.0.0.1 keeps the port on this machine; 0.0.0.0 offers it
-	// to the network the host is on.
+	// to the network the host is on. A unix forward has the absolute path of
+	// its socket here.
 	Local string `json:"local"`
 	// Remote is the guest address connections are carried to, as ip:port.
 	Remote string `json:"remote"`
@@ -67,8 +69,8 @@ func (f Forward) key() string { return f.Protocol + "/" + f.Local }
 
 // String renders a forward the way the --forward flag spells one.
 func (f Forward) String() string {
-	if f.Protocol == "udp" {
-		return "udp:" + f.Local + "=" + f.Remote
+	if f.Protocol == "udp" || f.Protocol == protocolUnix {
+		return f.Protocol + ":" + f.Local + "=" + f.Remote
 	}
 	return f.Local + "=" + f.Remote
 }
@@ -76,20 +78,15 @@ func (f Forward) String() string {
 // validate rejects a forward the gateway cannot install, and fills in the
 // defaults a caller may leave out.
 //
-// The protocol and the local address are parseProtocol's and ParseLocal's
-// rules. The remote is checked here, because only a forward has one: it must
-// carry a port, and it must be IPv4.
+// The protocol and the local address are ParseTarget's rules. The remote is
+// checked here, because only a forward has one: it must carry a port, and it
+// must be IPv4.
 func (f *Forward) validate() error {
-	protocol, err := parseProtocol(f.Protocol)
+	protocol, local, err := ParseTarget(f.Protocol, f.Local)
 	if err != nil {
 		return err
 	}
-	f.Protocol = protocol
-	local, err := ParseLocal(f.Local)
-	if err != nil {
-		return err
-	}
-	f.Local = local
+	f.Protocol, f.Local = protocol, local
 	host, port, err := net.SplitHostPort(f.Remote)
 	if err != nil {
 		return fmt.Errorf("%w: remote address %q is not host:port: %w",
@@ -163,8 +160,8 @@ func parseProtocol(p string) (string, error) {
 		return "tcp", nil
 	}
 	p = strings.ToLower(p)
-	if p != "tcp" && p != "udp" {
-		return "", fmt.Errorf("%w: protocol %q is not one this gateway forwards, use tcp or udp",
+	if p != "tcp" && p != "udp" && p != protocolUnix {
+		return "", fmt.Errorf("%w: protocol %q is not one this gateway forwards, use tcp, udp or unix",
 			ErrForwardInvalid, p)
 	}
 	return p, nil
@@ -188,13 +185,18 @@ func hostOf(addr string) string {
 // # Errors
 //
 // Returns ErrForwardInvalid for a protocol this gateway does not forward, or
-// a local address ParseLocal refuses.
+// a local address ParseLocal refuses. The local address of a unix forward is
+// a socket path, which parseUnixLocal reads.
 func ParseTarget(protocol, local string) (string, string, error) {
 	p, err := parseProtocol(protocol)
 	if err != nil {
 		return "", "", err
 	}
-	l, err := ParseLocal(local)
+	parse := ParseLocal
+	if p == protocolUnix {
+		parse = parseUnixLocal
+	}
+	l, err := parse(local)
 	if err != nil {
 		return "", "", err
 	}
@@ -202,15 +204,19 @@ func ParseTarget(protocol, local string) (string, string, error) {
 }
 
 // ParseForward reads one --forward value, hostaddr:port=guestip:port, with an
-// optional udp: prefix on the local address.
+// optional udp: prefix on the local address, or unix:/path=guestip:port.
 func ParseForward(s string) (Forward, error) {
-	local, remote, ok := strings.Cut(s, "=")
-	if !ok {
-		return Forward{}, fmt.Errorf("%w %q, expected hostaddr:port=guestip:port", ErrForwardInvalid, s)
+	// The last "=", since a socket path may hold one and an address cannot.
+	i := strings.LastIndex(s, "=")
+	if i < 0 {
+		return Forward{}, fmt.Errorf("%w %q, expected hostaddr:port=guestip:port or unix:/path=guestip:port", ErrForwardInvalid, s)
 	}
+	local, remote := s[:i], s[i+1:]
 	f := Forward{Protocol: "tcp", Local: local, Remote: remote}
 	if rest, cut := strings.CutPrefix(local, "udp:"); cut {
 		f.Protocol, f.Local = "udp", rest
+	} else if rest, cut := strings.CutPrefix(local, protocolUnix+":"); cut {
+		f.Protocol, f.Local = protocolUnix, rest
 	}
 	if err := f.validate(); err != nil {
 		return Forward{}, fmt.Errorf("%q: %w", s, err)
@@ -228,12 +234,19 @@ func ParseForward(s string) (Forward, error) {
 type forwards struct {
 	fw *forwarder.PortsForwarder
 
+	// dial and listenUnix are what a unix forward needs: a connection to the
+	// guest, and the socket. See unixforward.go.
+	dial       dialGuestFunc
+	listenUnix func(path string) (net.Listener, error)
+
 	mu  sync.Mutex
 	set map[string]Forward
+	// unix is the listener of each unix forward, by its path.
+	unix map[string]net.Listener
 }
 
-func newForwards(fw *forwarder.PortsForwarder) *forwards {
-	return &forwards{fw: fw, set: map[string]Forward{}}
+func newForwards(fw *forwarder.PortsForwarder, dial dialGuestFunc, listenUnix func(string) (net.Listener, error)) *forwards {
+	return &forwards{fw: fw, dial: dial, listenUnix: listenUnix, set: map[string]Forward{}, unix: map[string]net.Listener{}}
 }
 
 // expose installs one forward.
@@ -250,6 +263,13 @@ func (s *forwards) expose(f Forward) (Forward, error) {
 	if have, ok := s.set[f.key()]; ok {
 		return Forward{}, fmt.Errorf("%w: %s/%s carries %s",
 			ErrForwardExists, have.Protocol, have.Local, have.Remote)
+	}
+	if f.Protocol == protocolUnix {
+		if err := s.exposeUnix(f); err != nil {
+			return Forward{}, err
+		}
+		s.set[f.key()] = f
+		return f, nil
 	}
 	// Whether two addresses can share a port is the host kernel's answer, not
 	// one to reimplement: darwin binds 0.0.0.0:80 beside 127.0.0.1:80 for TCP
@@ -319,7 +339,11 @@ func (s *forwards) unexpose(protocol, local string) (Forward, error) {
 	// Dropped whatever upstream returned. It removes its own record before it
 	// closes the listener, so keeping ours on an error would leave a forward
 	// listed that nothing serves, refused as published, and undeletable.
-	err = s.fw.Unexpose(protocolOf(have.Protocol), have.Local)
+	if have.Protocol == protocolUnix {
+		err = s.closeUnix(have.Local)
+	} else {
+		err = s.fw.Unexpose(protocolOf(have.Protocol), have.Local)
+	}
 	delete(s.set, have.key())
 	if err != nil {
 		return Forward{}, fmt.Errorf("cannot stop listening on %s: %w", have.Local, err)
@@ -368,3 +392,7 @@ func (n *Network) Unexpose(protocol, local string) (Forward, error) {
 
 // Forwards returns every forward this gateway is running.
 func (n *Network) Forwards() []Forward { return n.forwards.list() }
+
+// CloseUnixForwards withdraws every forward from a Unix socket and removes its
+// socket. A gateway calls it on its way out, since the files outlive it.
+func (n *Network) CloseUnixForwards() { n.forwards.closeAllUnix() }
